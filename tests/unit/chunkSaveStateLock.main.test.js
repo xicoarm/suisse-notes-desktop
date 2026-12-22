@@ -56,6 +56,14 @@ describe('saving a chunk while the recording state file is locked', () => {
     expect(store.data.activeSession).toMatchObject({ recordId: 'rec', startedAt: 'start', chunkCount: 2 });
   });
 
+  it('a left over entry of another recording gives the new one no start time', async () => {
+    const { store, save } = saveHandler();
+    store.data.activeSession = { recordId: 'finished', startedAt: 'long ago', chunkCount: 9 };
+    await save([1], 0);
+    expect(store.data.activeSession).toMatchObject({ recordId: 'rec', chunkCount: 1 });
+    expect(Date.parse(store.data.activeSession.startedAt)).toBeGreaterThan(Date.now() - 60000);
+  });
+
   it('a full disk on the state file still fails the save, as before', async () => {
     const { store, save } = saveHandler();
     store.set.mockImplementationOnce(() => { throw failure('ENOSPC'); });

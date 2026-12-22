@@ -65,6 +65,35 @@ describe('system audio stopped for a sleep', () => {
     expect(resumes()).toEqual([expect.objectContaining({ systemAudioStopped: true })]);
   });
 
+  it.each(['before', 'after'])('is told when a chunk was saved while it was being stopped, computer asleep %s the stop', async order => {
+    const { context, resumes } = mainProcess();
+    // The real writer of the entry, called for every saved chunk.
+    context.activeRecordingStore.get = context.getActiveRecording;
+    vm.runInNewContext(`${between('function updateActiveRecording(', 'function clearActiveRecording(')}; this.save = updateActiveRecording;`, context);
+    context.stopSystemAudio.mockImplementation(async () => { context.save('rec', 7, 'user'); context.activeAudioTee = null; });
+    context.powerMonitor.emit('suspend');
+    context.ipcMain.emit('recording:suspend-ack');
+    if (order === 'after') await settle();
+    context.powerMonitor.emit('resume');
+    await settle();
+    expect(resumes()).toEqual([expect.objectContaining({ recordId: 'rec', systemAudioStopped: true })]);
+    expect(context.getActiveRecording()).toMatchObject({ recordId: 'rec', chunkCount: 7, needsRecovery: false });
+  });
+
+  it('is not told later when the recording had ended before the wake', async () => {
+    const { context, resumes } = mainProcess();
+    context.powerMonitor.emit('suspend');
+    context.ipcMain.emit('recording:suspend-ack');
+    await settle();
+    context.activeRecordingStore.set('activeSession', null);
+    context.powerMonitor.emit('resume');
+    await settle();
+    context.activeRecordingStore.set('activeSession', { recordId: 'next', needsRecovery: true });
+    context.powerMonitor.emit('resume');
+    await settle();
+    expect(resumes()).toEqual([expect.objectContaining({ recordId: 'next', systemAudioStopped: false })]);
+  });
+
   it('a failure while going to sleep is reported and does not hold back the wake', async () => {
     const { context, resumes } = mainProcess();
     context.activeRecordingStore.set.mockImplementationOnce(() => { throw new Error('state not written'); });

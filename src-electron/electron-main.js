@@ -560,9 +560,10 @@ const activeRecordingStore = new Store({
 // Track recording state for crash recovery
 
 function updateActiveRecording(recordId, chunkCount, userId = null) {
+  const previous = activeRecordingStore.get('activeSession');
   activeRecordingStore.set('activeSession', {
     recordId,
-    startedAt: activeRecordingStore.get('activeSession')?.startedAt || new Date().toISOString(),
+    startedAt: (previous?.recordId === recordId && previous.startedAt) || new Date().toISOString(),
     chunkCount,
     userId,
     lastChunkAt: new Date().toISOString()
@@ -1838,9 +1839,13 @@ app.whenReady().then(() => {
     log.info('System resume detected');
     await suspendWork;
 
-    // Check if there was an active recording that needs recovery
+    // Check if there was an active recording that needs recovery. A chunk saved
+    // while system audio was being stopped rewrites the entry without its mark:
+    // the stop alone is reason enough to tell the person.
+    const systemAudioStopped = audioTeeStoppedBySuspend;
+    audioTeeStoppedBySuspend = false;
     const activeSession = getActiveRecording();
-    if (activeSession && activeSession.needsRecovery) {
+    if (activeSession && (activeSession.needsRecovery || systemAudioStopped)) {
       log.info('Found recording that needs recovery after resume:', activeSession.recordId);
 
       // Notify renderer about the recovery need
@@ -1851,10 +1856,9 @@ app.whenReady().then(() => {
           needsRecovery: true,
           // System audio was stopped at suspend (see above) — the renderer
           // must flip its toggle/state and tell the user.
-          systemAudioStopped: audioTeeStoppedBySuspend
+          systemAudioStopped
         });
       }
-      audioTeeStoppedBySuspend = false;
 
       // Clear the recovery flag
       activeRecordingStore.set('activeSession', {
