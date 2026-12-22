@@ -63,6 +63,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     saveUserInfo: (userInfo) => ipcRenderer.invoke('auth:saveUserInfo', userInfo),
     getUserInfo: () => ipcRenderer.invoke('auth:getUserInfo'),
     refreshToken: () => ipcRenderer.invoke('auth:refreshToken'),
+    // Second proof for the server: the password, or '' after a fresh sign-in.
+    deleteAccount: (password) => ipcRenderer.invoke('auth:deleteAccount', String(password ?? '')),
     createWebSession: () => ipcRenderer.invoke('auth:createWebSession'),
     // SSO via system browser + suissenotes:// custom protocol
     // Optional address for the provider's login_hint (main checks it again).

@@ -156,6 +156,7 @@ Sentry.init({
 // recovered existed only in the user's local main.log.
 const sentryReporting = require('./sentry-reporting');
 const twoFactorAuth = require('./auth-two-factor');
+const accountDeletion = require('./account-deletion');
 // What this installation has already reported today, so a failure that repeats
 // at every start does not report again at every start. The path is resolved
 // when it is used: userData can still be redirected further down.
@@ -2634,6 +2635,16 @@ async function refreshMainAuthToken() {
 
 ipcMain.handle('auth:refreshToken', async () => refreshMainAuthToken());
 
+ipcMain.handle('auth:deleteAccount', async (_event, password) => {
+  if (isRecordingInProgress || isProcessingRecording || unsavedRecordingId || inFlightUploads.size > 0) {
+    return { success: false, reason: 'busy' };
+  }
+  return accountDeletion.deleteAccount({
+    axios, apiBaseUrl: API_BASE_URL, getToken: getAuthToken, refreshToken: refreshMainAuthToken,
+    ownerOf: tokenUserId, password, log
+  });
+});
+
 // --- Minutes / Credits ---
 
 ipcMain.handle('minutes:fetch', async () => {
@@ -4667,7 +4678,7 @@ async function uploadWithRetryLegacy(recordId, filePath, metadata, maxRetries, a
                           error.code === 'EPIPE' ||
                           (error.message && error.message.includes('socket hang up')) ||
                           error.transient === true || // api-resilience: HTML instead of JSON, exhausted gateway retry
-                          (error.response && error.response.status >= 500);
+                          (error.response && (error.response.status === 408 || error.response.status >= 500)); // 408: the server stopped waiting for a slow upload
 
       // If we've exhausted retries or error is not retryable
       if (attempt >= maxRetries || !isRetryable) {
