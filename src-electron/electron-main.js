@@ -4317,6 +4317,9 @@ async function tryDirectUpload({ recordId, filePath, metadata, abortController, 
   };
 
   let lastTransientError;
+  // Once the server has answered, this computer has a network: a storage name
+  // that cannot be resolved counts as a failed attempt, as before.
+  let serverReached = false;
   // Outer retry handles transient init/complete failures. Per-block retry
   // is handled inside upload-direct.js — we don't double-retry blocks.
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
@@ -4350,6 +4353,7 @@ async function tryDirectUpload({ recordId, filePath, metadata, abortController, 
         ffmpeg,
         onProgress,
         onSession: ({ audioFileId }) => {
+          serverReached = true;
           // Track for upload:cancel cleanup. Cleared when this function returns.
           if (audioFileId) {
             activeDirectAudioFileIds.set(recordId, audioFileId);
@@ -4390,7 +4394,7 @@ async function tryDirectUpload({ recordId, filePath, metadata, abortController, 
             success: false,
             error: err.message || 'Upload failed after all retry attempts',
             canRetry: true,
-            noNetwork: isNoNetworkError(err),
+            noNetwork: !serverReached && isNoNetworkError(err),
           },
         };
       }

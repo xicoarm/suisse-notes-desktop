@@ -116,6 +116,18 @@ describe('a recording that has not been uploaded yet', () => {
     expect(main.entry()).toMatchObject({ uploadStatus: 'uploaded', audioFileId: 'remote-1' });
   });
 
+  it('still ends after ten passes when the server answers but the storage name cannot be resolved', async () => {
+    const main = mainProcess();
+    main.context.uploadViaPresignedSas.mockImplementation(async ({ onSession }) => {
+      onSession({ audioFileId: 'remote-1' });
+      throw offline();
+    });
+    for (let pass = 0; pass < 11; pass++) await main.processPendingUploads();
+    expect(main.queue()).toEqual([]);
+    expect(main.entry()).toMatchObject({ uploadStatus: 'failed', uploadError: 'Upload failed after 10 attempts' });
+    expect(fs.existsSync(filePath)).toBe(true);
+  });
+
   it('still ends after ten passes when the server is reachable but keeps failing', async () => {
     const main = mainProcess();
     main.context.uploadViaPresignedSas.mockRejectedValue(Object.assign(new Error('connection reset'), { code: 'ECONNRESET' }));
