@@ -343,6 +343,30 @@ describe('desktop native source lifecycle integration', () => {
     expect(recorders.find(item => item.kind === 'replacement').state).toBe('recording');
   });
 
+  // 30.11.2026: a microphone lost during a pause made the resume click end the
+  // whole recording ("Native source has no live audio track").
+  it.each([true, false])('resumes after the microphone was lost during the pause (another one present: %s)', async present => {
+    await start({ systemAudioEnabled: true, captureSystemAudio: async () => system });
+    await service.pauseRecording(store);
+    const track = mic.getTracks()[0];
+    track.readyState = 'ended';
+    track.onended();
+    await vi.advanceTimersByTimeAsync(4000);
+    const next = source('replacement');
+    navigator.mediaDevices.getUserMedia.mockResolvedValue(next);
+    navigator.mediaDevices.enumerateDevices = async () => (present ? [{ kind: 'audioinput', deviceId: 'replacement', groupId: 'other', label: 'replacement' }] : []);
+    expect(await service.resumeRecording(store, { value: false })).toEqual({ success: true });
+    await tick();
+    expect(store.setError).not.toHaveBeenCalled();
+    expect(store.isRecording).toBe(true);
+    expect(service.getState()).toMatchObject({ isRecording: true, nativeSources: { phase: 'open', fatalError: null } });
+    expect(recorders.filter(recorder => recorder.kind === 'system').at(-1).state).toBe('recording');
+    expect(recorders.find(recorder => recorder.kind === 'replacement')?.state).toBe(present ? 'recording' : undefined);
+    expect(bridge.saveMetadata).toHaveBeenCalledWith(store.recordId, expect.objectContaining({ captureWarnings: ['microphone-disconnected'] }));
+    expect(service.getMicHealthState().reasonCode).toBe('track_ended'); // told until a microphone is proven
+    expect(await service.stopRecording(store)).toMatchObject({ success: true });
+  });
+
   it('does not revive a pending native reservation after explicit cancellation', async () => {
     const reserved = deferred(); bridge.beginSource.mockImplementationOnce(() => reserved.promise);
     const starting = start(); await tick();

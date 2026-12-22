@@ -3805,6 +3805,9 @@ export async function resumeRecording(recordingStore, isAutoSplitting, maxRecord
     mediaRecorder.resume();
     if (!nativeArchive) Promise.resolve(window.electronAPI?.systemAudio?.setPaused?.(false)).catch(() => {});
     recordingStore.resumeRecording();
+    // A microphone lost during the pause: the search for another one did not
+    // run while paused.
+    if (nativeArchive && stream && !currentMicTrackLive()) handleMicDeviceChange();
 
     // Resume from the wall-clock accumulator, NOT recordingStore.duration — the
     // latter now holds the clamped captured-audio value, which would make the

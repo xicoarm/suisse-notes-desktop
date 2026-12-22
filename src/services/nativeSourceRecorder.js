@@ -347,6 +347,13 @@ export function createNativeSourceRecorder({
       phase = 'open';
       const token = generation;
       for (const [kind, source] of selected) {
+        if (source.getAudioTracks().some(track => track.readyState === 'ended')) {
+          // Lost during the pause: the same as a device lost while recording.
+          // The other lanes go on and the caller looks for a replacement.
+          selected.delete(kind);
+          try { onSourceEnded({ kind, sourceId: null, endOffsetMs: offset() }); } catch (_) { /* warnings cannot break preservation */ }
+          continue;
+        }
         const result = await attachInternal(kind, source, token, selectionGeneration.get(kind));
         if (!result.success) return result;
       }
