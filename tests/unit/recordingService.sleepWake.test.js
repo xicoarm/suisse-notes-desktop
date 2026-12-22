@@ -974,6 +974,19 @@ describe('recording across system sleep and dark wakes (ELECTRON-6G…6S)', () =
       expect(failures).toEqual([]);
     });
 
+    it('stops at the next chunk when only the page was blocked and audio ran on', async () => {
+      const store = createStore();
+      const { recorder } = await startRecording(store);
+      await vi.advanceTimersByTimeAsync(5000);
+      store.saveChunk.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+      await vi.advanceTimersByTimeAsync(1000);
+      vi.setSystemTime(Date.now() + 20000);
+      asleepMs += 20000; // the audio clock runs on this clock too: no sleep
+      blobFrom(recorder);
+      expect(failures).toEqual([expect.objectContaining({ backpressure: true })]);
+      expect(recorder.state).toBe('inactive');
+    });
+
     it('still stops when the write stays blocked for 15s after the wake', async () => {
       const store = createStore();
       const recorder = await sleepDuringSave(store);
