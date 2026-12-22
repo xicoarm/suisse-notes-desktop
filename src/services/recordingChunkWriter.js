@@ -62,6 +62,12 @@ export function createRecordingChunkWriter({ save, onSaved = () => {}, onFailure
       if (retry) failure = null;
       return run();
     },
+    // System sleep: nothing could be written while the process was frozen, so
+    // that time is no backlog. Waiting blobs keep their age from before it.
+    excludeSuspendedTime(ms) {
+      const at = now();
+      for (const item of pending) item.enqueuedAt = Math.min(at, item.enqueuedAt + ms);
+    },
     get pendingCount() { return pending.length; },
     get pendingBytes() { return pendingBytes; },
     get oldestPendingMs() { return oldestPendingMs(); },

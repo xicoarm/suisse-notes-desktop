@@ -845,6 +845,7 @@ function noteTimerHeartbeat(now = Date.now()) {
   lastSuspendEvidenceAt = now;
   console.info(`recording: timers resumed after ${Math.round(gapMs / 1000)}s frozen (system sleep) — watchdog and mic-health clocks rebased`);
   if (lastSuccessfulChunkAt) stallClockBaseAt = now;
+  chunkWriter?.excludeSuspendedTime(gapMs);
   // Capture recovery gives up after awake time only, and needs fresh evidence
   // of a wedged recorder. An episode that began after the gap (an event ran
   // before any timer) contains none of it.
@@ -3490,6 +3491,7 @@ async function startRecordingInternal(options) {
       // acknowledge a newer requestData() call.
       const waiters = flushResolvers;
       flushResolvers = [];
+      if (thisRecorder.state === 'recording') noteTimerHeartbeat(); // a blob can arrive before the first timer after a wake
       const saved = writer.enqueue(event.data);
       saved.then(result => waiters.forEach(resolve => resolve({ ...result, success: event.data.size > 0 && result.success })));
     };
