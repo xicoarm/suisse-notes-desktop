@@ -1762,7 +1762,7 @@ app.whenReady().then(() => {
   // === P0 Data Loss Fix: Power/Suspend Handlers ===
   // Handle laptop lid close, sleep, and suspend to protect active recordings
 
-  powerMonitor.on('suspend', async () => {
+  const handleSuspend = async () => {
     log.info('System suspend detected');
 
     if (isRecordingInProgress) {
@@ -1815,10 +1815,18 @@ app.whenReady().then(() => {
         await stopSystemAudio().catch(e => log.warn('AudioTee suspend-stop failed:', e?.message));
       }
     }
+  };
+  // The computer can be asleep before handleSuspend is done; it then finishes
+  // after the wake event, which has to wait for what it stopped (ELECTRON-9A).
+  let suspendWork = Promise.resolve();
+  powerMonitor.on('suspend', () => {
+    const work = handleSuspend().catch(error => log.error('Suspend handling failed:', error));
+    suspendWork = Promise.all([suspendWork, work]);
   });
 
   powerMonitor.on('resume', async () => {
     log.info('System resume detected');
+    await suspendWork;
 
     // Check if there was an active recording that needs recovery
     const activeSession = getActiveRecording();
