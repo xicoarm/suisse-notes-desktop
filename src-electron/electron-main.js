@@ -156,6 +156,7 @@ Sentry.init({
 // recovered existed only in the user's local main.log.
 const sentryReporting = require('./sentry-reporting');
 const twoFactorAuth = require('./auth-two-factor');
+const accountDeletion = require('./account-deletion');
 // What this installation has already reported today, so a failure that repeats
 // at every start does not report again at every start. The path is resolved
 // when it is used: userData can still be redirected further down.
@@ -2633,6 +2634,16 @@ async function refreshMainAuthToken() {
 }
 
 ipcMain.handle('auth:refreshToken', async () => refreshMainAuthToken());
+
+ipcMain.handle('auth:deleteAccount', async (_event, password) => {
+  if (isRecordingInProgress || isProcessingRecording || unsavedRecordingId || inFlightUploads.size > 0) {
+    return { success: false, reason: 'busy' };
+  }
+  return accountDeletion.deleteAccount({
+    axios, apiBaseUrl: API_BASE_URL, getToken: getAuthToken, refreshToken: refreshMainAuthToken,
+    ownerOf: tokenUserId, password, log
+  });
+});
 
 // --- Minutes / Credits ---
 

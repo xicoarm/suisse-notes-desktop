@@ -399,6 +399,9 @@
           <q-card-section class="dialog-content">
             <p><strong>{{ $t('deleteAccountWarning') }}</strong></p>
             <p>{{ $t('deleteAccountMessage') }}</p>
+            <p v-if="notUploadedCount > 0">
+              <strong>{{ $t('deleteAccountNotUploaded', { count: notUploadedCount }) }}</strong>
+            </p>
 
             <div class="confirm-input">
               <p>{{ $t('deleteAccountConfirm') }}</p>
@@ -408,6 +411,15 @@
                 dense
                 placeholder="DELETE"
                 :error="deleteAccountConfirmText.length > 0 && deleteAccountConfirmText !== 'DELETE'"
+              />
+              <p>{{ $t('deleteAccountPassword') }}</p>
+              <q-input
+                v-model="deleteAccountPassword"
+                type="password"
+                autocomplete="current-password"
+                outlined
+                dense
+                :label="$t('password')"
               />
             </div>
           </q-card-section>
@@ -421,7 +433,8 @@
               flat
               :label="$t('cancel')"
               color="primary"
-              @click="deleteAccountConfirmText = ''"
+              :disable="isDeletingAccount"
+              @click="deleteAccountConfirmText = ''; deleteAccountPassword = ''"
             />
             <q-btn
               flat
@@ -564,7 +577,18 @@ const isDeleting = ref(false);
 // Delete account state
 const showDeleteAccountConfirmation = ref(false);
 const deleteAccountConfirmText = ref('');
+const deleteAccountPassword = ref('');
 const isDeletingAccount = ref(false);
+// Recordings with audio on this computer that the server does not have.
+const notUploadedCount = computed(() => historyStore.recordings.filter(r =>
+  !r._serverOnly && r.filePath && !r.audioFileId && !['uploaded', 'processing'].includes(r.uploadStatus)).length);
+const DELETE_ACCOUNT_REFUSALS = {
+  busy: 'logoutBlockedWhileRecording',
+  wrong_password: 'deleteAccountWrongPassword',
+  reauth: 'deleteAccountReauth',
+  too_many: 'authTooManyAttempts',
+  no_answer: 'deleteAccountNoAnswer'
+};
 
 const recordingsCount = computed(() => historyStore.recordings.length);
 
@@ -684,11 +708,16 @@ const handleDeleteAll = async () => {
 };
 
 const handleDeleteAccount = async () => {
-  if (deleteAccountConfirmText.value !== 'DELETE') return;
+  if (deleteAccountConfirmText.value !== 'DELETE' || isDeletingAccount.value) return;
+  if (recordingStore.isBlocking) {
+    $q.notify({ type: 'warning', message: t('logoutBlockedWhileRecording'), icon: 'lock', timeout: 5000 });
+    return;
+  }
 
   isDeletingAccount.value = true;
   try {
-    const result = await authStore.deleteAccount();
+    const result = await authStore.deleteAccount(deleteAccountPassword.value);
+    deleteAccountPassword.value = '';
 
     if (result.success) {
       showDeleteAccountConfirmation.value = false;
@@ -704,7 +733,9 @@ const handleDeleteAccount = async () => {
     } else {
       $q.notify({
         type: 'negative',
-        message: result.error || t('deleteAccountError')
+        message: t(DELETE_ACCOUNT_REFUSALS[result.reason] || 'deleteAccountError'),
+        multiLine: true,
+        timeout: 10000
       });
     }
   } catch (error) {

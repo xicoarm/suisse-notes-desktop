@@ -650,6 +650,19 @@ export const useAuthStore = defineStore('auth', {
       }
     },
 
+    /**
+     * Delete the account on the server. Signs out only after the server has
+     * confirmed it; any other answer changes nothing. Local audio is kept.
+     * @returns {Promise<{ success: boolean, reason?: string }>}
+     */
+    async deleteAccount(password = '') {
+      if (!isElectron()) return { success: false, reason: 'failed' };
+      const result = await window.electronAPI.auth.deleteAccount(password);
+      if (result?.success !== true) return { success: false, reason: result?.reason || 'failed' };
+      await this.logout();
+      return { success: true };
+    },
+
     async logout() {
       // Disconnect BLE and clear device state BEFORE clearing user
       // (must happen while user.id is still available for scoped keys)
