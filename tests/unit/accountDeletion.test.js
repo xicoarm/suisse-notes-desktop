@@ -22,12 +22,12 @@ const token = (userId, n = 0) => `h.${Buffer.from(JSON.stringify({ userId, n }))
 const refuse = (status, data) => Object.assign(new Error('refused'), { response: { status, data } });
 const ok = status => ({ status: 200, data: { success: true, status } });
 
-function main({ answers, refreshed = null, password = '' }) {
+function main({ answers, refreshed = null, password = '', shownUserId = 'owner-1' }) {
   let current = token('owner-1');
   const axios = { delete: vi.fn(async () => { const a = answers.shift(); if (a instanceof Error) throw a; return a; }) };
   const log = { info: vi.fn() };
   const refreshToken = vi.fn(async () => { if (refreshed) current = refreshed; return { success: !!refreshed }; });
-  return { axios, log, refreshToken, run: () => deleteAccount({ axios, apiBaseUrl: 'http://test.invalid', getToken: async () => current, refreshToken, ownerOf: tokenUserId, password, log }) };
+  return { axios, log, refreshToken, run: () => deleteAccount({ axios, apiBaseUrl: 'http://test.invalid', getToken: async () => current, refreshToken, ownerOf: tokenUserId, shownUserId, password, log }) };
 }
 
 describe('the request in the main process', () => {
@@ -66,6 +66,12 @@ describe('the request in the main process', () => {
     expect(await main({ answers: [refuse(403, { error: 'Account has been deleted' })] }).run()).toEqual({ success: true });
   });
 
+  it('a session of another account than the one shown deletes nothing', async () => {
+    const m = main({ answers: [ok('DONE')], shownUserId: 'owner-2' });
+    expect(await m.run()).toEqual({ success: false, reason: 'reauth' });
+    expect(m.axios.delete).not.toHaveBeenCalled();
+  });
+
   it('401 renews the token once, for the same account only', async () => {
     let m = main({ answers: [refuse(401, {}), ok('DONE')], refreshed: token('owner-1', 1) });
     expect(await m.run()).toEqual({ success: true });
@@ -86,10 +92,10 @@ describe('the request in the main process', () => {
     const source = MAIN.slice(start, MAIN.indexOf('\n});\n', start) + 5);
     let handler;
     const deps = { ipcMain: { handle: (_c, fn) => { handler = fn; } }, isRecordingInProgress: false, isProcessingRecording: false, unsavedRecordingId: null, inFlightUploads: new Set(),
-      accountDeletion: { deleteAccount: vi.fn(async () => ({ success: true })) }, axios: {}, API_BASE_URL: '', getAuthToken: 0, refreshMainAuthToken: 0, tokenUserId, log: {}, ...state };
+      accountDeletion: { deleteAccount: vi.fn(async () => ({ success: true })) }, axios: {}, API_BASE_URL: '', getAuthToken: 0, refreshMainAuthToken: 0, tokenUserId, configStore: { get: () => ({ id: 'owner-1' }) }, log: {}, ...state };
     new Function(...Object.keys(deps), source)(...Object.values(deps));
     expect(await handler({}, 'secret')).toEqual(name === 'idle' ? { success: true } : { success: false, reason: 'busy' });
-    expect(deps.accountDeletion.deleteAccount).toHaveBeenCalledTimes(name === 'idle' ? 1 : 0);
+    expect(deps.accountDeletion.deleteAccount.mock.calls.map(([a]) => a.shownUserId)).toEqual(name === 'idle' ? ['owner-1'] : []);
   });
 });
 

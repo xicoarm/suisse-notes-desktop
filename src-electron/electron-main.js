@@ -2666,7 +2666,7 @@ ipcMain.handle('auth:deleteAccount', async (_event, password) => {
   }
   return accountDeletion.deleteAccount({
     axios, apiBaseUrl: API_BASE_URL, getToken: getAuthToken, refreshToken: refreshMainAuthToken,
-    ownerOf: tokenUserId, password, log
+    ownerOf: tokenUserId, shownUserId: configStore.get('userInfo')?.id, password, log
   });
 });
 

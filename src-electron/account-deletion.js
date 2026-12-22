@@ -28,7 +28,7 @@ function readAnswer(status, data) {
   return { success: false, reason: 'failed' };
 }
 
-async function deleteAccount({ axios, apiBaseUrl, getToken, refreshToken, ownerOf, password, log }) {
+async function deleteAccount({ axios, apiBaseUrl, getToken, refreshToken, ownerOf, shownUserId, password, log }) {
   const send = async token => {
     try {
       const response = await axios.delete(`${apiBaseUrl}${DELETE_PATH}`, {
@@ -47,6 +47,8 @@ async function deleteAccount({ axios, apiBaseUrl, getToken, refreshToken, ownerO
 
   const token = await getToken();
   if (!token) return { success: false, reason: 'reauth' };
+  // Only the account the person sees on the screen.
+  if (shownUserId && ownerOf(token) !== shownUserId) return { success: false, reason: 'reauth' };
   let result = await send(token);
   if (result.unauthorized && (await refreshToken()).success) {
     const renewed = await getToken();
