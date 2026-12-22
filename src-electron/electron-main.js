@@ -3682,8 +3682,17 @@ ipcMain.handle('recording:saveChunk', async (event, recordId, chunkData, chunkIn
         }
       }
 
-      // Update active recording state for crash recovery (with userId)
-      updateActiveRecording(validRecordId, validChunkIndex + 1, validUserId);
+      // Update active recording state for crash recovery (with userId).
+      // The audio is durable at this point. A scanner holding this small state
+      // file for a moment (ELECTRON-9E) must not turn a saved chunk into a
+      // failed one: the recorder would retry it and, after 15s, stop. The entry
+      // written at the start stays valid and the next chunk renews it.
+      try {
+        updateActiveRecording(validRecordId, validChunkIndex + 1, validUserId);
+      } catch (error) {
+        if (!['EPERM', 'EACCES', 'EBUSY'].includes(error.code)) throw error;
+        log.warn(`Active recording state is locked (${error.code}); chunk ${validChunkIndex} is saved, state follows with the next chunk`);
+      }
 
       console.log(`Chunk ${chunkIndex} saved (${buffer.length} bytes):`, chunkPath);
       return { success: true, chunkIndex, chunkPath };
