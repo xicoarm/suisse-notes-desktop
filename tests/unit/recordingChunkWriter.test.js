@@ -113,4 +113,23 @@ describe('ordered audio persistence', () => {
     await drain;
     expect(drained).toBe(true);
   });
+
+  it('does not count suspended time as backlog, but still counts the time before and after it', async () => {
+    let clock = 0;
+    const pressure = vi.fn();
+    const writer = createRecordingChunkWriter({ save: () => new Promise(() => {}), onBackpressure: pressure, now: () => clock });
+    writer.enqueue(blob(1));
+    clock = 4000 + 27000; // 4s awake, 27s asleep
+    writer.excludeSuspendedTime(27000);
+    expect(writer.oldestPendingMs).toBe(4000);
+    writer.enqueue(blob(2));
+    expect(pressure).not.toHaveBeenCalled();
+    clock += 11000; // the write is still blocked while awake
+    writer.enqueue(blob(3));
+    expect(pressure).toHaveBeenCalledTimes(1);
+    expect(pressure.mock.calls[0][0]).toMatchObject({ oldestPendingMs: 15000, pendingCount: 3 });
+    // A clock that stood still during the sleep never puts a blob in the future.
+    writer.excludeSuspendedTime(900000);
+    expect(writer.oldestPendingMs).toBe(0);
+  });
 });

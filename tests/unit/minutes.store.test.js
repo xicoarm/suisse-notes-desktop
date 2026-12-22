@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { setActivePinia, createPinia } from 'pinia';
 
 const authenticatedRequest = vi.fn();
@@ -6,6 +6,8 @@ vi.mock('../../src/services/api', async (importOriginal) => {
   const actual = await importOriginal();
   return { ...actual, authenticatedRequest: (...args) => authenticatedRequest(...args) };
 });
+
+vi.mock('../../src/stores/recording', () => ({ useRecordingStore: () => ({ appInBackground: false, networkConnected: true }) }));
 
 const { useMinutesStore, isKnownOutOfMinutes, isKnownBelow } = await import('../../src/stores/minutes');
 
@@ -137,5 +139,78 @@ describe('minutes store: when may the balance block?', () => {
     expect(lateResult).toMatchObject({ success: false, stale: true });
     expect(store.remaining).toBe(50);
     expect(store.knownOutOfMinutes).toBe(false);
+  });
+});
+
+// ELECTRON-9K/9J: an account deleted on the server while the app was open was
+// asked for its balance (and reported) once a minute until the app was closed.
+describe('minutes store: auto-refresh of a deleted account', () => {
+  const forbidden = (error) => new Response(JSON.stringify({ error }), { status: 403, headers: { 'Content-Type': 'application/json' } });
+  const minutes = async (n) => {
+    for (let i = 0; i < n; i++) {
+      vi.advanceTimersByTime(60 * 1000);
+      await vi.dynamicImportSettled(); // the timer loads the recording store lazily
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+  };
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    setActivePinia(createPinia());
+    authenticatedRequest.mockReset();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    useMinutesStore().reset();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('stops after "Account has been deleted" and keeps the balance shown', async () => {
+    const store = useMinutesStore();
+    store.setFromServer({ remaining: 42, total: 100, used: 58, unlimited: false });
+    authenticatedRequest.mockImplementation(async () => forbidden('Account has been deleted'));
+    store.startAutoRefresh(() => 'token');
+
+    await minutes(5);
+
+    expect(authenticatedRequest).toHaveBeenCalledTimes(1);
+    expect(store.remaining).toBe(42);
+  });
+
+  it('goes on after any other refusal or an outage', async () => {
+    const store = useMinutesStore();
+    const answers = [
+      () => forbidden('Feature not allowed'),
+      () => new Response('<html>blocked</html>', { status: 403, headers: { 'Content-Type': 'text/html' } }),
+      () => htmlResponse(502),
+      () => forbidden('Forbidden')
+    ];
+    authenticatedRequest.mockImplementation(async () => answers[(authenticatedRequest.mock.calls.length - 1) % answers.length]());
+    store.startAutoRefresh(() => 'token');
+
+    await minutes(4);
+
+    expect(authenticatedRequest).toHaveBeenCalledTimes(4);
+  });
+
+  it('a late answer for the previous session does not stop the refresh of the next one', async () => {
+    const store = useMinutesStore();
+    let answerOld;
+    authenticatedRequest.mockReturnValueOnce(new Promise((resolve) => { answerOld = resolve; }));
+    const old = store.fetchMinutes('token-A', true);
+    store.reset();
+    authenticatedRequest.mockImplementation(async () => new Response(
+      JSON.stringify({ remaining: 50, total: 60, used: 10 }), { status: 200, headers: { 'Content-Type': 'application/json' } }
+    ));
+    store.startAutoRefresh(() => 'token-B');
+    answerOld(forbidden('Account has been deleted'));
+    await old;
+
+    await minutes(2);
+
+    expect(authenticatedRequest).toHaveBeenCalledTimes(3);
+    expect(store.remaining).toBe(50);
   });
 });

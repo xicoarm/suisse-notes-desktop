@@ -590,7 +590,18 @@ export function removeEventListener(event, callback) {
 /**
  * Emit event to listeners
  */
+// Each of these ends a running recording without the person pressing stop
+// (chunkSaveFailure with null only clears a warning). The first one of a
+// recording is announced once as 'stoppedByApp'; nothing after the person
+// stopped or discarded it, nor a failed start, is.
+const APP_STOP_EVENTS = ['chunkSaveFailure', 'captureRecoveryFailed', 'recordingError', 'recordingDead', 'limitReached'];
+let recordingLive = false;
+
 function emit(event, data) {
+  if (recordingLive && APP_STOP_EVENTS.includes(event) && data !== null) {
+    recordingLive = false;
+    emit('stoppedByApp', { limitReached: event === 'limitReached' });
+  }
   if (listeners.has(event)) {
     listeners.get(event).forEach(callback => {
       try {
@@ -845,6 +856,8 @@ function noteTimerHeartbeat(now = Date.now()) {
   lastSuspendEvidenceAt = now;
   console.info(`recording: timers resumed after ${Math.round(gapMs / 1000)}s frozen (system sleep) — watchdog and mic-health clocks rebased`);
   if (lastSuccessfulChunkAt) stallClockBaseAt = now;
+  chunkWriter?.excludeSuspendedTime(gapMs);
+  nativeArchive?.excludeSuspendedTime(gapMs);
   // Capture recovery gives up after awake time only, and needs fresh evidence
   // of a wedged recorder. An episode that began after the gap (an event ran
   // before any timer) contains none of it.
@@ -3297,6 +3310,8 @@ async function startRecordingInternal(options) {
         bridge: window.electronAPI.recording, MediaRecorder, MediaStream,
         activeOffsetMs: getActiveRecordingOffsetMs, beforeStart: startNativeTimeline,
         onFatal: failure => nativeFailure(failure, myGeneration), timesliceMs: MEDIA_RECORDER_TIMESLICE_MS,
+        // Only while the 5s verification timer keeps the heartbeat fresh.
+        checkSuspended: () => { if (stateVerificationInterval) noteTimerHeartbeat(); },
         onSourceEnded: failure => {
           if (myGeneration !== recorderGeneration) return;
           const warning = failure.kind === 'microphone' ? 'microphone-disconnected' : 'system-audio-interrupted';
@@ -3490,6 +3505,7 @@ async function startRecordingInternal(options) {
       // acknowledge a newer requestData() call.
       const waiters = flushResolvers;
       flushResolvers = [];
+      if (thisRecorder.state === 'recording') noteTimerHeartbeat(); // a blob can arrive before the first timer after a wake
       const saved = writer.enqueue(event.data);
       saved.then(result => waiters.forEach(resolve => resolve({ ...result, success: event.data.size > 0 && result.success })));
     };
@@ -3620,6 +3636,7 @@ async function startRecordingInternal(options) {
     // is auto-switched back onto the live recording instead of stranding it.
     startMicRecoveryListener();
 
+    recordingLive = true;
     emit('stateChange', { isRecording: true, isPaused: false });
 
     return { success: true };
@@ -3800,6 +3817,9 @@ export async function resumeRecording(recordingStore, isAutoSplitting, maxRecord
     mediaRecorder.resume();
     if (!nativeArchive) Promise.resolve(window.electronAPI?.systemAudio?.setPaused?.(false)).catch(() => {});
     recordingStore.resumeRecording();
+    // A microphone lost during the pause: the search for another one did not
+    // run while paused.
+    if (nativeArchive && stream && !currentMicTrackLive()) handleMicDeviceChange();
 
     // Resume from the wall-clock accumulator, NOT recordingStore.duration — the
     // latter now holds the clamped captured-audio value, which would make the
@@ -3893,6 +3913,7 @@ export async function stopRecording(recordingStore, stopSystemAudio) {
   // the teardown/combine sequence twice caused double-combine / phase-thrash
   // (observed in production; full guard deferred in 3a7415b).
   if (stopInFlightPromise) return stopInFlightPromise;
+  recordingLive = false;
   stopInFlightPromise = stopRecordingInternal(recordingStore, stopSystemAudio).finally(() => {
     stopInFlightPromise = null;
   });
@@ -3991,6 +4012,7 @@ async function stopRecordingInternal(recordingStore, stopSystemAudio) {
  * Used when user wants to discard the recording entirely
  */
 export async function cancelRecording(recordingStore, stopSystemAudio) {
+  recordingLive = false;
   recorderGeneration++; // Late events from an explicitly discarded recorder must never write again.
   systemSwitchGeneration++;
   micSwitchGeneration++;

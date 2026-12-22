@@ -2,6 +2,33 @@
 
 All notable changes to this project will be documented in this file. See [standard-version](https://github.com/conventional-changelog/standard-version) for commit guidelines.
 
+### [4.7.25](https://github.com/xicoarm/suisse-notes-desktop/compare/v4.7.24...v4.7.25) (2026-12-22)
+
+
+### Features
+
+* **recording:** a system notification when the app itself ends a recording (ELECTRON-7M) ([d45e671](https://github.com/xicoarm/suisse-notes-desktop/commit/d45e671a2c8ca3dd303c7980c5ed366f8a9085ab))
+
+
+### Bug Fixes
+
+* **auth:** a rejected session does not sign out under a running recording ([8438d1f](https://github.com/xicoarm/suisse-notes-desktop/commit/8438d1fae1b6969b9119372ed411c9a378cb6913))
+* **layout:** "Sign out" in the header menu waits for a running recording ([8bbfdf3](https://github.com/xicoarm/suisse-notes-desktop/commit/8bbfdf3eaac3582e713d27c7b6d877eed60fa7a7))
+* **minutes:** stop asking for the balance of a deleted account every minute ([b63b20b](https://github.com/xicoarm/suisse-notes-desktop/commit/b63b20befececad68b5a746d3dd6b1f53911e566))
+* **recorder:** a microphone lost during a pause no longer ends the recording on resume (ELECTRON-7K, 7M, 60) ([2023b74](https://github.com/xicoarm/suisse-notes-desktop/commit/2023b74c819aafe492898949a55b348702a958c5))
+* **recorder:** a sleep during a source write no longer stops the recording (ELECTRON-7K, 7M, 7Q) ([36f7b9d](https://github.com/xicoarm/suisse-notes-desktop/commit/36f7b9df16d2e81f33d4c2100eff5eb60b506e81))
+* **recorder:** system sleep is not counted as a save backlog (ELECTRON-7K, 7M, 7Q) ([161da71](https://github.com/xicoarm/suisse-notes-desktop/commit/161da71ce99bb6afcb8cb32dc96bb829ae3a7b21))
+* **recording:** a locked state file no longer reports a saved recording as failed (ELECTRON-9E) ([a499e12](https://github.com/xicoarm/suisse-notes-desktop/commit/a499e124e152195026df70d590fda77d5d258d44))
+* **recording:** a locked state file no longer turns a saved chunk into a failed one (ELECTRON-9E, 9D) ([3430eb7](https://github.com/xicoarm/suisse-notes-desktop/commit/3430eb7309f0db282e8d3a6e9a8a5410412987cf))
+* **recording:** tell the person when system audio was stopped by a sleep, also when the computer slept first (ELECTRON-9A) ([b045ddf](https://github.com/xicoarm/suisse-notes-desktop/commit/b045ddf4bf16b1c5e31b546cef13eab24ea64edf))
+* **recording:** the system audio notice after a sleep also comes when a chunk was saved meanwhile (ELECTRON-9A) ([6e517de](https://github.com/xicoarm/suisse-notes-desktop/commit/6e517dec0d2175aa8fbef7c52226a5519b8b481d))
+* **recovery:** a file manager's files no longer stop a recording's recovery or upload (ELECTRON-8R) ([2e36829](https://github.com/xicoarm/suisse-notes-desktop/commit/2e3682962730be4c5b1a0b77c4ccea6a21bb7239))
+* **settings:** "Delete account" works again (ELECTRON-87) ([d6e7aa7](https://github.com/xicoarm/suisse-notes-desktop/commit/d6e7aa703504dd1db5380a6a60eb428c65a9f961))
+* **settings:** account deletion only for the account shown on the screen (ELECTRON-87) ([6e55886](https://github.com/xicoarm/suisse-notes-desktop/commit/6e558863c5e97db6c239ad0f3670f7bd7da2fb30))
+* **upload:** a 408 answer is tried again instead of ending the upload (ELECTRON-9C) ([b2017f2](https://github.com/xicoarm/suisse-notes-desktop/commit/b2017f25229864bf9b8c05d466ff7038875c716b))
+* **upload:** being offline is no server timeout and uses up no upload attempt (ELECTRON-9B) ([8e07dbe](https://github.com/xicoarm/suisse-notes-desktop/commit/8e07dbe628e75146dc73d5b26c77dc979278ab8b))
+* **upload:** only a server that was never reached counts as being offline ([4ce3fda](https://github.com/xicoarm/suisse-notes-desktop/commit/4ce3fda4f029720a98a98c7e9953e4e601ce3e0a))
+
 ### [4.7.24](https://github.com/xicoarm/suisse-notes-desktop/compare/v4.7.23...v4.7.24) (2026-11-24)
 
 

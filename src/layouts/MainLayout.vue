@@ -524,6 +524,11 @@ const goTo = async (path) => {
 };
 
 const handleLogout = async () => {
+  // Same rule as "Sign out" in Settings.
+  if (recordingStore.isBlocking) {
+    $q.notify({ type: 'warning', message: t('logoutBlockedWhileRecording'), icon: 'lock', timeout: 5000 });
+    return;
+  }
   await authStore.logout();
   router.push('/login');
 };

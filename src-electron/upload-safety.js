@@ -35,4 +35,11 @@ function verifiedUploadResult(accepted, verification) {
   };
 }
 
-module.exports = { tokenUserId, canUploadForUser, verifiedUploadResult };
+// The request never left this computer: no name resolution, no route. A timeout
+// or a refused connection is not in this list, the server may be the cause.
+const NO_NETWORK_CODES = new Set(['ENOTFOUND', 'EAI_AGAIN', 'ENETUNREACH', 'ENETDOWN']);
+function isNoNetworkError(error) {
+  return !error?.response && NO_NETWORK_CODES.has(error?.code);
+}
+
+module.exports = { tokenUserId, canUploadForUser, verifiedUploadResult, isNoNetworkError };

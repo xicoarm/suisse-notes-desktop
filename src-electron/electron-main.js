@@ -7,13 +7,14 @@ const nativeSourcePersistence = require('./native-source-persistence');
 const { createNativeSourceFinalization } = require('./native-source-finalization');
 const { NATIVE_CAPTURE_MODE, usesNativeSources, readNativeCaptureMarker, markNativeCaptureSession } = require('./native-recording-session');
 const { assessRecordingUpload, FINALIZATION_PENDING_MARKER } = require('./recording-upload-eligibility');
+const { findFileManagerMetadata } = require('./file-manager-metadata');
 const { withCaptureWarnings, hydrateHistoryCaptureWarnings } = require('./recording-history-warnings');
 const { createRecordingExporter, repairRecoveredHistoryRecord, assertExportRecoveryReady } = require('./recording-export');
 const { createPcmCapture } = require('./pcm-capture');
 const { resolveSysLoopbackPath, sysLoopbackArgs, describeHelperEvent, parseDeviceSessions } = require('./windows-system-audio');
 const pcmCaptureEvidence = require('./pcm-capture-evidence');
 const { validateNativeMedia } = require('./native-media-validation');
-const { tokenUserId, canUploadForUser, verifiedUploadResult } = require('./upload-safety');
+const { tokenUserId, canUploadForUser, verifiedUploadResult, isNoNetworkError } = require('./upload-safety');
 const { pathToFileURL } = require('url');
 const axios = require('axios');
 const Store = require('electron-store');
@@ -155,6 +156,7 @@ Sentry.init({
 // recovered existed only in the user's local main.log.
 const sentryReporting = require('./sentry-reporting');
 const twoFactorAuth = require('./auth-two-factor');
+const accountDeletion = require('./account-deletion');
 // What this installation has already reported today, so a failure that repeats
 // at every start does not report again at every start. The path is resolved
 // when it is used: userData can still be redirected further down.
@@ -558,9 +560,10 @@ const activeRecordingStore = new Store({
 // Track recording state for crash recovery
 
 function updateActiveRecording(recordId, chunkCount, userId = null) {
+  const previous = activeRecordingStore.get('activeSession');
   activeRecordingStore.set('activeSession', {
     recordId,
-    startedAt: activeRecordingStore.get('activeSession')?.startedAt || new Date().toISOString(),
+    startedAt: (previous?.recordId === recordId && previous.startedAt) || new Date().toISOString(),
     chunkCount,
     userId,
     lastChunkAt: new Date().toISOString()
@@ -568,7 +571,15 @@ function updateActiveRecording(recordId, chunkCount, userId = null) {
 }
 
 function clearActiveRecording() {
-  activeRecordingStore.set('activeSession', null);
+  // Called once the audio is saved. A scanner holding this small state file for
+  // a moment (ELECTRON-9E) must not report a saved recording as failed. A left
+  // over entry is harmless: the next recording or the next start replaces it.
+  try {
+    activeRecordingStore.set('activeSession', null);
+  } catch (error) {
+    if (!['EPERM', 'EACCES', 'EBUSY'].includes(error.code)) throw error;
+    log.warn(`Active recording state is locked (${error.code}); the finished entry stays until the next recording or start`);
+  }
 }
 
 function getActiveRecording() {
@@ -685,11 +696,11 @@ function removeFromUploadQueue(recordId) {
 }
 
 // Update retry count in queue
-function updateUploadQueueRetry(recordId) {
+function updateUploadQueueRetry(recordId, change = 1) {
   const queue = uploadQueueStore.get('pendingUploads', []);
   const item = queue.find(u => u.recordId === recordId);
   if (item) {
-    item.retryCount = (item.retryCount || 0) + 1;
+    item.retryCount = Math.max(0, (item.retryCount || 0) + change);
     item.lastRetry = new Date().toISOString();
     uploadQueueStore.set('pendingUploads', queue);
   }
@@ -785,6 +796,23 @@ function adoptRecoveredRecording(dir, result, activeSession = null) {
     record: { id: dir, createdAt: finalRec.createdAt, durationSeconds: finalRec.duration || 0 } };
 }
 
+// What a recording's folders hold that this app did not write, for the log. A
+// file manager's own files (Finder's .DS_Store …) and plain files in the source
+// list no longer stop a recovery; what else sits in the source list is named by
+// kind, never by name. Evidence from the field: this never stops a recovery.
+function logForeignRecordingEntries(recordId, recordPath) {
+  try {
+    const fileManagerFiles = findFileManagerMetadata(recordPath);
+    if (fileManagerFiles.length) {
+      log.info(`Recovery: ${recordId} holds ${fileManagerFiles.length} file-manager file(s), passed over: ${fileManagerFiles.join(', ')}`);
+    }
+    const others = nativeSourcePersistence.describeSourceListExtras(recordPath);
+    if (others.length) {
+      log.info(`Recovery: ${recordId} has ${others.length} other entr${others.length === 1 ? 'y' : 'ies'} in its source list: ${others.join('; ')}`);
+    }
+  } catch (_) { /* diagnostics only */ }
+}
+
 // Saving failed and the originals are retained. An unfinished history entry
 // becomes 'failed' with the reason, which offers "Restore and upload" there.
 function markRecoveryFailed(dir, reason) {
@@ -858,6 +886,7 @@ async function restoreRetainedRecording(recordId) {
   if (isRecoveryRunning || unsavedRecordingId === recordId || (isRecordingInProgress && getActiveRecording()?.recordId === recordId)) {
     return { success: false, code: 'BUSY', error: 'The recording is still being saved' };
   }
+  logForeignRecordingEntries(recordId, dirPath);
   const result = await combineChunksForRecovery(recordId);
   if (!result?.success) {
     log.error(`Restore of ${recordId} failed; originals retained: code=${result?.code || 'none'}`, sentryReporting.failedAttemptError(result));
@@ -987,6 +1016,7 @@ async function recoverOrphanedRecordings() {
 
         totalAttempted++;
         log.info(`Attempting to recover orphaned recording: ${dir}`);
+        logForeignRecordingEntries(dir, dirPath);
 
         // Try to combine the chunks
         let result = finalized;
@@ -1288,6 +1318,10 @@ async function processPendingUploads() {
         }
       } else if (result.pendingVerification) {
         saveUploadOutcome(upload.recordId, result);
+      } else if (result.noNetwork) {
+        // Nothing reached the server. Ten such passes (50 minutes offline)
+        // used to drop the recording from the queue as failed.
+        updateUploadQueueRetry(upload.recordId, -1);
       } else if (result.canRetry === false) {
         // Terminal failure (413, 402, 415, 400, etc.) — drop from queue so we
         // don't keep re-attempting a doomed upload on every app launch.
@@ -1583,6 +1617,15 @@ const microphoneAlert = createMicrophoneAlert({ Notification, getWindow: () => m
 ipcMain.handle('system:showMicrophoneAlert', (event, alert) => microphoneAlert.show(alert));
 ipcMain.handle('system:clearMicrophoneAlert', () => microphoneAlert.clear());
 app.on('before-quit', () => microphoneAlert.clear());
+// The app itself ended a recording. Its own alert: the one above is cleared at
+// the moment a recording ends. Nothing is shown while the window is in view.
+const recordingStoppedAlert = createMicrophoneAlert({ Notification, getWindow: () => mainWindow, getDock: () => app.dock, log });
+ipcMain.handle('system:showRecordingStopped', (event, alert) => {
+  const inView = mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized() && mainWindow.isFocused();
+  log.info(`Recording stopped by the app, window ${inView ? 'in view' : 'not in view'}`);
+  return inView ? { success: true, shown: false } : recordingStoppedAlert.show({ title: alert?.title, body: alert?.body });
+});
+app.on('before-quit', () => recordingStoppedAlert.clear());
 
 // Resolve preload path - use environment variable in dev, or relative path in prod
 const preloadPath = process.env.QUASAR_ELECTRON_PRELOAD
@@ -1730,7 +1773,7 @@ app.whenReady().then(() => {
   // === P0 Data Loss Fix: Power/Suspend Handlers ===
   // Handle laptop lid close, sleep, and suspend to protect active recordings
 
-  powerMonitor.on('suspend', async () => {
+  const handleSuspend = async () => {
     log.info('System suspend detected');
 
     if (isRecordingInProgress) {
@@ -1783,14 +1826,26 @@ app.whenReady().then(() => {
         await stopSystemAudio().catch(e => log.warn('AudioTee suspend-stop failed:', e?.message));
       }
     }
+  };
+  // The computer can be asleep before handleSuspend is done; it then finishes
+  // after the wake event, which has to wait for what it stopped (ELECTRON-9A).
+  let suspendWork = Promise.resolve();
+  powerMonitor.on('suspend', () => {
+    const work = handleSuspend().catch(error => log.error('Suspend handling failed:', error));
+    suspendWork = Promise.all([suspendWork, work]);
   });
 
   powerMonitor.on('resume', async () => {
     log.info('System resume detected');
+    await suspendWork;
 
-    // Check if there was an active recording that needs recovery
+    // Check if there was an active recording that needs recovery. A chunk saved
+    // while system audio was being stopped rewrites the entry without its mark:
+    // the stop alone is reason enough to tell the person.
+    const systemAudioStopped = audioTeeStoppedBySuspend;
+    audioTeeStoppedBySuspend = false;
     const activeSession = getActiveRecording();
-    if (activeSession && activeSession.needsRecovery) {
+    if (activeSession && (activeSession.needsRecovery || systemAudioStopped)) {
       log.info('Found recording that needs recovery after resume:', activeSession.recordId);
 
       // Notify renderer about the recovery need
@@ -1801,10 +1856,9 @@ app.whenReady().then(() => {
           needsRecovery: true,
           // System audio was stopped at suspend (see above) — the renderer
           // must flip its toggle/state and tell the user.
-          systemAudioStopped: audioTeeStoppedBySuspend
+          systemAudioStopped
         });
       }
-      audioTeeStoppedBySuspend = false;
 
       // Clear the recovery flag
       activeRecordingStore.set('activeSession', {
@@ -2609,6 +2663,16 @@ async function refreshMainAuthToken() {
 }
 
 ipcMain.handle('auth:refreshToken', async () => refreshMainAuthToken());
+
+ipcMain.handle('auth:deleteAccount', async (_event, password) => {
+  if (isRecordingInProgress || isProcessingRecording || unsavedRecordingId || inFlightUploads.size > 0) {
+    return { success: false, reason: 'busy' };
+  }
+  return accountDeletion.deleteAccount({
+    axios, apiBaseUrl: API_BASE_URL, getToken: getAuthToken, refreshToken: refreshMainAuthToken,
+    ownerOf: tokenUserId, shownUserId: configStore.get('userInfo')?.id, password, log
+  });
+});
 
 // --- Minutes / Credits ---
 
@@ -3419,6 +3483,7 @@ ipcMain.handle('recording:setInProgress', (event, inProgress) => {
   // Show/hide tray indicator based on recording state
   if (inProgress) {
     createRecordingTray();
+    recordingStoppedAlert.clear(); // a new recording runs
   } else {
     destroyRecordingTray();
     microphoneAlert.clear(); // no recording, nothing to warn about
@@ -3662,8 +3727,17 @@ ipcMain.handle('recording:saveChunk', async (event, recordId, chunkData, chunkIn
         }
       }
 
-      // Update active recording state for crash recovery (with userId)
-      updateActiveRecording(validRecordId, validChunkIndex + 1, validUserId);
+      // Update active recording state for crash recovery (with userId).
+      // The audio is durable at this point. A scanner holding this small state
+      // file for a moment (ELECTRON-9E) must not turn a saved chunk into a
+      // failed one: the recorder would retry it and, after 15s, stop. The entry
+      // written at the start stays valid and the next chunk renews it.
+      try {
+        updateActiveRecording(validRecordId, validChunkIndex + 1, validUserId);
+      } catch (error) {
+        if (!['EPERM', 'EACCES', 'EBUSY'].includes(error.code)) throw error;
+        log.warn(`Active recording state is locked (${error.code}); chunk ${validChunkIndex} is saved, state follows with the next chunk`);
+      }
 
       console.log(`Chunk ${chunkIndex} saved (${buffer.length} bytes):`, chunkPath);
       return { success: true, chunkIndex, chunkPath };
@@ -4002,6 +4076,7 @@ async function pollServerStatus(audioFileId, maxAttempts = 15, ownerId = null) {
   // Parity with the renderer poller: a token that expired during a long
   // transfer gets ONE refresh before we give up on real verification.
   let authRefreshAttempted = false;
+  let lastPollError = null;
 
   // Status semantics — keep in lockstep with the renderer copy in
   // src/services/upload.js and the server contract in
@@ -4035,6 +4110,7 @@ async function pollServerStatus(audioFileId, maxAttempts = 15, ownerId = null) {
         }
       );
 
+      lastPollError = null;
       if (response.data) {
         const status = response.data.status;
 
@@ -4093,11 +4169,19 @@ async function pollServerStatus(audioFileId, maxAttempts = 15, ownerId = null) {
         return { persisted: false, verified: false, authError: true, error: 'Sign in to confirm the uploaded recording' };
       }
 
+      lastPollError = error;
       log.warn(`Status poll attempt ${attempt + 1} failed:`, error.message);
       if (attempt < maxAttempts - 1) {
         await sleep(pollInterval);
       }
     }
+  }
+
+  // The computer is offline: nobody was asked, so this is no server timeout.
+  // The receipt keeps the recording in the queue; the next pass asks again.
+  if (lastPollError && isNoNetworkError(lastPollError)) {
+    log.warn(`Upload status for ${audioFileId} not checked: no network (${lastPollError.code})`);
+    return { persisted: false, verified: false, error: 'Server confirmation timeout' };
   }
 
   // Timeout - server didn't confirm in time
@@ -4274,6 +4358,9 @@ async function tryDirectUpload({ recordId, filePath, metadata, abortController, 
   };
 
   let lastTransientError;
+  // Once the server has answered, this computer has a network: a storage name
+  // that cannot be resolved counts as a failed attempt, as before.
+  let serverReached = false;
   // Outer retry handles transient init/complete failures. Per-block retry
   // is handled inside upload-direct.js — we don't double-retry blocks.
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
@@ -4307,6 +4394,7 @@ async function tryDirectUpload({ recordId, filePath, metadata, abortController, 
         ffmpeg,
         onProgress,
         onSession: ({ audioFileId }) => {
+          serverReached = true;
           // Track for upload:cancel cleanup. Cleared when this function returns.
           if (audioFileId) {
             activeDirectAudioFileIds.set(recordId, audioFileId);
@@ -4347,6 +4435,7 @@ async function tryDirectUpload({ recordId, filePath, metadata, abortController, 
             success: false,
             error: err.message || 'Upload failed after all retry attempts',
             canRetry: true,
+            noNetwork: !serverReached && isNoNetworkError(err),
           },
         };
       }
@@ -4619,7 +4708,7 @@ async function uploadWithRetryLegacy(recordId, filePath, metadata, maxRetries, a
                           error.code === 'EPIPE' ||
                           (error.message && error.message.includes('socket hang up')) ||
                           error.transient === true || // api-resilience: HTML instead of JSON, exhausted gateway retry
-                          (error.response && error.response.status >= 500);
+                          (error.response && (error.response.status === 408 || error.response.status >= 500)); // 408: the server stopped waiting for a slow upload
 
       // If we've exhausted retries or error is not retryable
       if (attempt >= maxRetries || !isRetryable) {

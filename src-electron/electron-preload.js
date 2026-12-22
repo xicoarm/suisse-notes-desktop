@@ -63,6 +63,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     saveUserInfo: (userInfo) => ipcRenderer.invoke('auth:saveUserInfo', userInfo),
     getUserInfo: () => ipcRenderer.invoke('auth:getUserInfo'),
     refreshToken: () => ipcRenderer.invoke('auth:refreshToken'),
+    // Second proof for the server: the password, or '' after a fresh sign-in.
+    deleteAccount: (password) => ipcRenderer.invoke('auth:deleteAccount', String(password ?? '')),
     createWebSession: () => ipcRenderer.invoke('auth:createWebSession'),
     // SSO via system browser + suissenotes:// custom protocol
     // Optional address for the provider's login_hint (main checks it again).
@@ -380,6 +382,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     // window. alert = { title, body, onRecordPage }, texts already translated.
     showMicrophoneAlert: (alert) => ipcRenderer.invoke('system:showMicrophoneAlert', alert),
     clearMicrophoneAlert: () => ipcRenderer.invoke('system:clearMicrophoneAlert'),
+    // The app itself ended a recording: { title, body }, texts translated.
+    showRecordingStopped: (alert) => ipcRenderer.invoke('system:showRecordingStopped', alert),
     // That notification was clicked. The subscriber is the app-level safety
     // net, so this is deliberately NOT cleared by removeAllListeners.
     onShowRecordPage: (callback) => {

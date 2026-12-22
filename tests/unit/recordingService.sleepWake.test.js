@@ -928,6 +928,75 @@ describe('recording across system sleep and dark wakes (ELECTRON-6G…6S)', () =
     expect(events.recovered.length).toBeGreaterThan(0);
   });
 
+  // ELECTRON-7K/7M/7Q, 2026-12-01: the computer slept for 27s while one chunk
+  // was being written. On Windows performance.now() counts the sleep, so the
+  // chunk looked 27s old and the recording was stopped as "falling behind".
+  describe('a chunk being written when the computer goes to sleep (desktop)', () => {
+    let failures, onFailure, asleepMs, finish;
+    beforeEach(() => {
+      failures = []; asleepMs = 0; finish = null;
+      onFailure = data => { if (data) failures.push(data); };
+      recordingService.addEventListener('chunkSaveFailure', onFailure);
+      const monotonic = performance.now.bind(performance);
+      vi.spyOn(performance, 'now').mockImplementation(() => monotonic() + asleepMs);
+      window.electronAPI = { recording: {} };
+    });
+    afterEach(async () => {
+      recordingService.removeEventListener('chunkSaveFailure', onFailure);
+      finish?.({ success: true }); // let a stop that waits for this write end
+      await vi.advanceTimersByTimeAsync(15000);
+    });
+
+    async function sleepDuringSave(store) {
+      const { recorder } = await startRecording(store);
+      await vi.advanceTimersByTimeAsync(5000);
+      store.saveChunk.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(finish).toBeTypeOf('function');
+      sleepFor(27000);
+      asleepMs += 27000;
+      return recorder;
+    }
+    const blobFrom = recorder => recorder.ondataavailable({ target: recorder, data: { size: 3, arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer } });
+
+    it.each(['a timer', 'the next chunk'])('keeps recording when %s runs first after the wake', async first => {
+      const store = createStore();
+      const recorder = await sleepDuringSave(store);
+      wake();
+      if (first === 'the next chunk') blobFrom(recorder);
+      await vi.advanceTimersByTimeAsync(2500);
+      expect(failures).toEqual([]);
+      expect(recorder.state).toBe('recording');
+      const before = store.saveChunk.mock.calls.length;
+      finish({ success: true });
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(store.saveChunk.mock.calls.length).toBeGreaterThan(before + 2); // the queue drains and goes on
+      expect(failures).toEqual([]);
+    });
+
+    it('stops at the next chunk when only the page was blocked and audio ran on', async () => {
+      const store = createStore();
+      const { recorder } = await startRecording(store);
+      await vi.advanceTimersByTimeAsync(5000);
+      store.saveChunk.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+      await vi.advanceTimersByTimeAsync(1000);
+      vi.setSystemTime(Date.now() + 20000);
+      asleepMs += 20000; // the audio clock runs on this clock too: no sleep
+      blobFrom(recorder);
+      expect(failures).toEqual([expect.objectContaining({ backpressure: true })]);
+      expect(recorder.state).toBe('inactive');
+    });
+
+    it('still stops when the write stays blocked for 15s after the wake', async () => {
+      const store = createStore();
+      const recorder = await sleepDuringSave(store);
+      wake();
+      await vi.advanceTimersByTimeAsync(17000);
+      expect(failures).toEqual([expect.objectContaining({ backpressure: true })]);
+      expect(recorder.state).toBe('inactive');
+    });
+  });
+
   it('classifies virtual and loopback inputs', () => {
     for (const label of [
       'Microsoft Teams Audio Device (Virtual)',
