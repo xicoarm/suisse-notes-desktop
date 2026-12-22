@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import fs from 'node:fs';
+import path from 'node:path';
 
 vi.mock('../../src/boot/sentry', () => ({ captureMessage: vi.fn() }));
 const deferred = () => { let resolve; const promise = new Promise(yes => { resolve = yes; }); return { promise, resolve }; };
@@ -341,6 +343,84 @@ describe('desktop native source lifecycle integration', () => {
     expect(recorders.find(item => item.kind === 'replacement').state).toBe('recording');
   });
 
+  // 30.11.2026: a microphone lost during a pause made the resume click end the
+  // whole recording ("Native source has no live audio track").
+  it.each([true, false])('resumes after the microphone was lost during the pause (another one present: %s)', async present => {
+    await start({ systemAudioEnabled: true, captureSystemAudio: async () => system });
+    await service.pauseRecording(store);
+    const track = mic.getTracks()[0];
+    track.readyState = 'ended';
+    track.onended();
+    await vi.advanceTimersByTimeAsync(4000);
+    const next = source('replacement');
+    navigator.mediaDevices.getUserMedia.mockResolvedValue(next);
+    navigator.mediaDevices.enumerateDevices = async () => (present ? [{ kind: 'audioinput', deviceId: 'replacement', groupId: 'other', label: 'replacement' }] : []);
+    expect(await service.resumeRecording(store, { value: false })).toEqual({ success: true });
+    await tick();
+    expect(store.setError).not.toHaveBeenCalled();
+    expect(store.isRecording).toBe(true);
+    expect(service.getState()).toMatchObject({ isRecording: true, nativeSources: { phase: 'open', fatalError: null } });
+    expect(recorders.filter(recorder => recorder.kind === 'system').at(-1).state).toBe('recording');
+    expect(recorders.find(recorder => recorder.kind === 'replacement')?.state).toBe(present ? 'recording' : undefined);
+    expect(bridge.saveMetadata).toHaveBeenCalledWith(store.recordId, expect.objectContaining({ captureWarnings: ['microphone-disconnected'] }));
+    expect(service.getMicHealthState().reasonCode).toBe('track_ended'); // told until a microphone is proven
+    expect(await service.stopRecording(store)).toMatchObject({ success: true });
+  });
+
+  describe('a recording that the app itself ends', () => {
+    const stoppedByApp = vi.fn();
+    const failure = { success: false, error: 'EIO: disk', code: 'EIO' };
+    const begin = async () => {
+      stoppedByApp.mockReset();
+      service.addEventListener('stoppedByApp', stoppedByApp);
+      await start();
+    };
+    it('is announced once, whatever else fails afterwards, and is still saved when telling fails', async () => {
+      await begin();
+      stoppedByApp.mockImplementation(() => { throw new Error('no notification'); });
+      bridge.saveSourceChunk.mockResolvedValueOnce(failure);
+      store.saveChunk.mockResolvedValueOnce(failure);
+      nativeMic().data();
+      recorders.find(recorder => recorder.kind === 'mixed').data();
+      await tick();
+      await service.stopRecording(store); // the app's own stop, still under way
+      expect(await service.stopRecording(store)).toMatchObject({ success: true }); // the retry
+      expect(stoppedByApp).toHaveBeenCalledTimes(1);
+      expect(stoppedByApp).toHaveBeenCalledWith({ limitReached: false });
+      expect(store.stopRecording).toHaveBeenCalled();
+    });
+    it('is announced again for the next recording', async () => {
+      await begin();
+      for (let i = 1; i <= 2; i++) {
+        bridge.saveSourceChunk.mockResolvedValueOnce(failure);
+        nativeMic().data();
+        await tick();
+        expect(stoppedByApp).toHaveBeenCalledTimes(i);
+        await service.cancelRecording(store);
+        recorders = []; mic = source('microphone');
+        if (i === 1) await start();
+      }
+    });
+    it('a stop pressed by the person announces nothing, also when the last audio cannot be saved', async () => {
+      await begin();
+      bridge.saveSourceChunk.mockResolvedValue(failure);
+      store.saveChunk.mockResolvedValue(failure);
+      expect(await service.stopRecording(store)).toMatchObject({ success: false });
+      await tick();
+      expect(stoppedByApp).not.toHaveBeenCalled();
+    });
+    it('a plain stop and a discard by the person announce nothing', async () => {
+      await begin();
+      expect(await service.stopRecording(store)).toMatchObject({ success: true });
+      recorders = []; mic = source('microphone');
+      await start();
+      store.saveChunk.mockResolvedValue(failure);
+      recorders.find(recorder => recorder.kind === 'mixed').data();
+      await service.cancelRecording(store);
+      expect(stoppedByApp).not.toHaveBeenCalled();
+    });
+  });
+
   it('does not revive a pending native reservation after explicit cancellation', async () => {
     const reserved = deferred(); bridge.beginSource.mockImplementationOnce(() => reserved.promise);
     const starting = start(); await tick();
@@ -357,5 +437,104 @@ describe('desktop native source lifecycle integration', () => {
     expect(await service.flushRecordingData()).toEqual({ flushed: true, timedOut: false });
     expect(bridge.saveSourceChunk).toHaveBeenCalledTimes(2);
     expect(store.saveChunk).toHaveBeenCalledTimes(1);
+  });
+
+  // ELECTRON-7K/7M/7Q: the computer goes to sleep while a source write is on
+  // its way. On Windows clocks and running timers count the sleep: on waking,
+  // the save call's own limit has passed and the waiting audio looks old.
+  describe('a source write on its way when the computer goes to sleep', () => {
+    let failures, onFailure, asleepMs;
+    beforeEach(() => {
+      failures = []; asleepMs = 0;
+      onFailure = data => { if (data) failures.push(data); };
+      service.addEventListener('chunkSaveFailure', onFailure);
+      window.AudioContext = window.webkitAudioContext = class extends Context {
+        get currentTime() { return (performance.now() - asleepMs) / 1000; }
+      };
+      // The real limit of the preload script around the real call names.
+      const preload = fs.readFileSync(path.resolve('src-electron/electron-preload.js'), 'utf8');
+      const source = preload.slice(preload.indexOf('function withTimeout('), preload.indexOf('function finalizationTimeoutMs('));
+      const withTimeout = new Function(`${source}; return withTimeout;`)();
+      const limit = Number(/ save: (\d+),/.exec(preload)[1]);
+      window.electronAPI.recording = { ...bridge };
+      for (const name of ['beginSource', 'markSourceStarted', 'saveSourceChunk', 'endSource']) {
+        window.electronAPI.recording[name] = (...args) => withTimeout(bridge[name](...args), limit, name);
+      }
+    });
+    afterEach(() => { service.removeEventListener('chunkSaveFailure', onFailure); });
+
+    // Nothing runs for the whole time; then every overdue timer runs once.
+    async function sleepFor(ms) {
+      asleepMs += ms;
+      setTimeout.clock.jump(ms);
+      await tick();
+    }
+    async function startAndBlockNextWrite() {
+      expect(await start()).toMatchObject({ success: true });
+      await vi.advanceTimersByTimeAsync(5000);
+      const write = deferred();
+      bridge.saveSourceChunk.mockImplementationOnce(() => write.promise);
+      nativeMic().data(11);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(bridge.saveSourceChunk).toHaveBeenCalledTimes(1);
+      return write;
+    }
+    const saved = () => bridge.saveSourceChunk.mock.calls.map(call => [call[3], call[2][0]]);
+
+    it('keeps recording, and stores the same audio again under the same number', async () => {
+      const write = await startAndBlockNextWrite();
+      await sleepFor(27000);
+      write.resolve({ success: true }); // the first answer arrives late
+      nativeMic().data(12);
+      await vi.advanceTimersByTimeAsync(20000);
+      expect(failures).toEqual([]);
+      expect(nativeMic().state).toBe('recording');
+      expect(service.getState().nativeSources).toMatchObject({ phase: 'open', fatalError: null, pendingBytes: 0 });
+      expect(saved()).toEqual([[0, 11], [0, 11], [1, 12]]);
+    });
+
+    it('keeps recording when the next audio arrives before any timer has run', async () => {
+      const write = await startAndBlockNextWrite();
+      asleepMs += 27000;
+      vi.setSystemTime(Date.now() + 27000);
+      const now = performance.now.bind(performance);
+      vi.spyOn(performance, 'now').mockImplementation(() => now() + 27000);
+      nativeMic().data(12);
+      await tick();
+      expect(failures).toEqual([]);
+      expect(nativeMic().state).toBe('recording');
+      write.resolve({ success: true });
+      await tick();
+      expect(saved()).toEqual([[0, 11], [1, 12]]);
+    });
+
+    it('stops when the disk is still blocked 10s after waking', async () => {
+      await startAndBlockNextWrite();
+      bridge.saveSourceChunk.mockImplementation(() => new Promise(() => {}));
+      await sleepFor(27000);
+      await vi.advanceTimersByTimeAsync(9000);
+      expect(failures).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(failures).toEqual([expect.objectContaining({ nativeSource: true, error: expect.stringContaining('timed out') })]);
+      expect(nativeMic().state).toBe('inactive');
+    });
+
+    it('stops as before when the disk is blocked without any sleep, and does not try again', async () => {
+      await startAndBlockNextWrite();
+      await vi.advanceTimersByTimeAsync(9400);
+      expect(failures).toEqual([]);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(failures).toEqual([expect.objectContaining({ nativeSource: true, error: expect.stringContaining('timed out') })]);
+      expect(nativeMic().state).toBe('inactive');
+      expect(saved()[1]).not.toEqual([0, 11]);
+    });
+
+    it('stops at once when the disk answers with an error after waking', async () => {
+      await startAndBlockNextWrite();
+      bridge.saveSourceChunk.mockResolvedValue({ success: false, error: 'disk full', code: 'ENOSPC', diskFull: true });
+      await sleepFor(27000);
+      expect(failures).toEqual([expect.objectContaining({ nativeSource: true, diskFull: true })]);
+      expect(saved().slice(0, 2)).toEqual([[0, 11], [0, 11]]);
+    });
   });
 });

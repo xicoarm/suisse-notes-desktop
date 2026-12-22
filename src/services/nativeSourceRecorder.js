@@ -26,7 +26,7 @@ import { createRecordingChunkWriter } from './recordingChunkWriter';
 export function createNativeSourceRecorder({
   recordId, bridge, MediaRecorder: Recorder = globalThis.MediaRecorder,
   MediaStream: Stream = globalThis.MediaStream, now = () => performance.now(),
-  activeOffsetMs = now, createSourceId = uuidv4, onFatal = () => {}, beforeStart = () => {}, onSourceEnded = () => {},
+  activeOffsetMs = now, createSourceId = uuidv4, onFatal = () => {}, beforeStart = () => {}, onSourceEnded = () => {}, checkSuspended = () => {},
   mimeType = 'audio/webm;codecs=opus', timesliceMs = 1000,
   stopTimeoutMs = 10000, flushTimeoutMs = 6000,
   maxPendingBytes = 16 * 1024 * 1024, maxPendingMs = 15000,
@@ -37,7 +37,7 @@ export function createNativeSourceRecorder({
     throw new Error('Native source capture requires an explicit audio MIME type');
   }
   let phase = 'open', generation = 0, fatalError = null, serial = Promise.resolve();
-  let completion = null, cancellation = null, pressureTimer = null;
+  let completion = null, cancellation = null, pressureTimer = null, suspensions = 0;
   const selected = new Map(), active = new Map(), epochs = new Set(), selectionGeneration = new Map();
   const offset = () => {
     const value = activeOffsetMs();
@@ -48,6 +48,24 @@ export function createNativeSourceRecorder({
   const checked = result => {
     if (result?.success !== true) throw Object.assign(new Error(result?.error || 'Native source could not be saved'), result || {});
     return result;
+  };
+  // A call that got NO answer in time because the computer slept says nothing
+  // about the disk (ELECTRON-7K/7M/7Q): ask once more. Main serializes these
+  // calls and answers the same identity/index/bytes with what it already
+  // stored. An error answer, or a timeout while awake, fails at once.
+  const persist = async call => {
+    for (;;) {
+      checkSuspended(); // a sleep before this call does not excuse it
+      const before = suspensions;
+      let result;
+      try { result = await call(); }
+      catch (error) {
+        checkSuspended();
+        if (suspensions === before || phase === 'cancelled') throw error;
+        continue;
+      }
+      return checked(result);
+    }
   };
   const enqueue = operation => {
     const result = serial.then(operation);
@@ -76,6 +94,7 @@ export function createNativeSourceRecorder({
     clearTimeout(pressureTimer);
     pressureTimer = null;
     if (phase === 'cancelled' || fatalError) return;
+    checkSuspended(); // may be the first timer or event after a wake
     let bytes = 0, age = 0, count = 0;
     for (const epoch of epochs) {
       bytes += epoch.writer.pendingBytes;
@@ -94,8 +113,8 @@ export function createNativeSourceRecorder({
     if (epoch.markFailure && !retry) throw epoch.markFailure;
     if (!epoch.markPromise) {
       epoch.markFailure = null;
-      epoch.markPromise = Promise.resolve().then(() => bridge.markSourceStarted(recordId, epoch.sourceId,
-        { startOffsetMs: epoch.startOffsetMs })).then(checked).then(result => {
+      epoch.markPromise = Promise.resolve().then(() => persist(() => bridge.markSourceStarted(recordId, epoch.sourceId,
+        { startOffsetMs: epoch.startOffsetMs }))).then(result => {
         epoch.marked = true;
         return result;
       }).catch(error => {
@@ -138,7 +157,7 @@ export function createNativeSourceRecorder({
     // the exact descriptor/identity; never abandon another lane's saved audio.
     if (!epoch.began && epoch.beginFailure && retry) {
       try {
-        checked(await bridge.beginSource(recordId, epoch.descriptor));
+        await persist(() => bridge.beginSource(recordId, epoch.descriptor));
         epoch.began = true;
         epoch.beginFailure = null;
       } catch (error) { epoch.beginFailure = error; return failed(error); }
@@ -150,7 +169,7 @@ export function createNativeSourceRecorder({
       if (epoch.started) await markStarted(epoch, retry);
       checked(await epoch.writer.drain({ retry }));
       if (phase === 'cancelled') return blocked();
-      checked(await bridge.endSource(recordId, epoch.sourceId, {
+      await persist(() => bridge.endSource(recordId, epoch.sourceId, {
         endOffsetMs: epoch.endOffsetMs ?? epoch.reservedOffsetMs,
         chunkCount: epoch.chunkCount, reason: epoch.reason || 'startup-aborted',
       }));
@@ -172,7 +191,7 @@ export function createNativeSourceRecorder({
       save: async bytes => {
         try {
           await markStarted(epoch);
-          checked(await bridge.saveSourceChunk(recordId, epoch.sourceId, bytes, epoch.chunkCount));
+          await persist(() => bridge.saveSourceChunk(recordId, epoch.sourceId, bytes, epoch.chunkCount));
           epoch.chunkCount++;
           return { success: true };
         } catch (error) {
@@ -191,7 +210,7 @@ export function createNativeSourceRecorder({
     };
     epochs.add(epoch);
     try {
-      checked(await bridge.beginSource(recordId, epoch.descriptor));
+      await persist(() => bridge.beginSource(recordId, epoch.descriptor));
       epoch.began = true;
     } catch (error) { epoch.beginFailure = error; fatal(error, epoch); throw error; }
     if (token !== generation || selectionToken !== selectionGeneration.get(kind) || phase !== 'open') {
@@ -328,6 +347,13 @@ export function createNativeSourceRecorder({
       phase = 'open';
       const token = generation;
       for (const [kind, source] of selected) {
+        if (source.getAudioTracks().some(track => track.readyState === 'ended')) {
+          // Lost during the pause: the same as a device lost while recording.
+          // The other lanes go on and the caller looks for a replacement.
+          selected.delete(kind);
+          try { onSourceEnded({ kind, sourceId: null, endOffsetMs: offset() }); } catch (_) { /* warnings cannot break preservation */ }
+          continue;
+        }
         const result = await attachInternal(kind, source, token, selectionGeneration.get(kind));
         if (!result.success) return result;
       }
@@ -414,9 +440,14 @@ export function createNativeSourceRecorder({
         recorderState: epoch.recorder?.state || 'not-started' })),
     };
   }
+  // The caller saw that the process was frozen for this long (system sleep).
+  function excludeSuspendedTime(ms) {
+    suspensions++;
+    for (const epoch of epochs) epoch.writer.excludeSuspendedTime(ms);
+  }
   const retainsSource = source => phase !== 'cancelled' && (
     [...epochs].some(epoch => epoch.source === source && !epoch.ended) ||
     (canMutate() && [...selected.values()].includes(source))
   );
-  return { attach, detach, pause, resume, stop, retry, cancel, flush, getState, retainsSource };
+  return { attach, detach, pause, resume, stop, retry, cancel, flush, getState, retainsSource, excludeSuspendedTime };
 }

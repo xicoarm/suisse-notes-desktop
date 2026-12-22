@@ -376,6 +376,20 @@ function updateMicAlert() {
   micAlert = { shown: false, timer: setTimeout(micAlertTick, MIC_ALERT_CONFIRM_MS) };
 }
 
+// The app itself ended the recording. In a meeting the window is behind the
+// meeting app, so the main process shows a system notification unless the
+// window is in view. It is sent before saving starts and never awaited.
+function handleStoppedByApp({ limitReached }) {
+  const at = new Date();
+  const time = `${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`;
+  try {
+    Promise.resolve(window.electronAPI.system.showRecordingStopped({
+      title: t('recordingStoppedAlertTitle'),
+      body: t(limitReached ? 'minutesLimitReached' : 'recordingStoppedAlertBody', { time })
+    })).catch(() => {});
+  } catch (e) { /* the in-app message remains */ }
+}
+
 export function initRecordingSafetyNet({ router = null } = {}) {
   if (initialized) return;
   initialized = true;
@@ -399,6 +413,9 @@ export function initRecordingSafetyNet({ router = null } = {}) {
     // History page" got no renderer flush at all.
     window.electronAPI.system.onSuspend(handleSystemSuspend);
     window.electronAPI.system.onResume(handleSystemResume);
+    if (window.electronAPI.system.showRecordingStopped) {
+      recordingService.addEventListener('stoppedByApp', handleStoppedByApp);
+    }
     if (window.electronAPI.system.showMicrophoneAlert) {
       recordingService.addEventListener('healthChange', updateMicAlert);
       recordingService.addEventListener('micMuteChange', updateMicAlert);

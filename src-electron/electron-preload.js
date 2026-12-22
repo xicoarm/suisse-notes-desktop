@@ -382,6 +382,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     // window. alert = { title, body, onRecordPage }, texts already translated.
     showMicrophoneAlert: (alert) => ipcRenderer.invoke('system:showMicrophoneAlert', alert),
     clearMicrophoneAlert: () => ipcRenderer.invoke('system:clearMicrophoneAlert'),
+    // The app itself ended a recording: { title, body }, texts translated.
+    showRecordingStopped: (alert) => ipcRenderer.invoke('system:showRecordingStopped', alert),
     // That notification was clicked. The subscriber is the app-level safety
     // net, so this is deliberately NOT cleared by removeAllListeners.
     onShowRecordPage: (callback) => {

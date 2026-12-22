@@ -570,7 +570,15 @@ function updateActiveRecording(recordId, chunkCount, userId = null) {
 }
 
 function clearActiveRecording() {
-  activeRecordingStore.set('activeSession', null);
+  // Called once the audio is saved. A scanner holding this small state file for
+  // a moment (ELECTRON-9E) must not report a saved recording as failed. A left
+  // over entry is harmless: the next recording or the next start replaces it.
+  try {
+    activeRecordingStore.set('activeSession', null);
+  } catch (error) {
+    if (!['EPERM', 'EACCES', 'EBUSY'].includes(error.code)) throw error;
+    log.warn(`Active recording state is locked (${error.code}); the finished entry stays until the next recording or start`);
+  }
 }
 
 function getActiveRecording() {
@@ -1608,6 +1616,15 @@ const microphoneAlert = createMicrophoneAlert({ Notification, getWindow: () => m
 ipcMain.handle('system:showMicrophoneAlert', (event, alert) => microphoneAlert.show(alert));
 ipcMain.handle('system:clearMicrophoneAlert', () => microphoneAlert.clear());
 app.on('before-quit', () => microphoneAlert.clear());
+// The app itself ended a recording. Its own alert: the one above is cleared at
+// the moment a recording ends. Nothing is shown while the window is in view.
+const recordingStoppedAlert = createMicrophoneAlert({ Notification, getWindow: () => mainWindow, getDock: () => app.dock, log });
+ipcMain.handle('system:showRecordingStopped', (event, alert) => {
+  const inView = mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized() && mainWindow.isFocused();
+  log.info(`Recording stopped by the app, window ${inView ? 'in view' : 'not in view'}`);
+  return inView ? { success: true, shown: false } : recordingStoppedAlert.show({ title: alert?.title, body: alert?.body });
+});
+app.on('before-quit', () => recordingStoppedAlert.clear());
 
 // Resolve preload path - use environment variable in dev, or relative path in prod
 const preloadPath = process.env.QUASAR_ELECTRON_PRELOAD
@@ -1755,7 +1772,7 @@ app.whenReady().then(() => {
   // === P0 Data Loss Fix: Power/Suspend Handlers ===
   // Handle laptop lid close, sleep, and suspend to protect active recordings
 
-  powerMonitor.on('suspend', async () => {
+  const handleSuspend = async () => {
     log.info('System suspend detected');
 
     if (isRecordingInProgress) {
@@ -1808,10 +1825,18 @@ app.whenReady().then(() => {
         await stopSystemAudio().catch(e => log.warn('AudioTee suspend-stop failed:', e?.message));
       }
     }
+  };
+  // The computer can be asleep before handleSuspend is done; it then finishes
+  // after the wake event, which has to wait for what it stopped (ELECTRON-9A).
+  let suspendWork = Promise.resolve();
+  powerMonitor.on('suspend', () => {
+    const work = handleSuspend().catch(error => log.error('Suspend handling failed:', error));
+    suspendWork = Promise.all([suspendWork, work]);
   });
 
   powerMonitor.on('resume', async () => {
     log.info('System resume detected');
+    await suspendWork;
 
     // Check if there was an active recording that needs recovery
     const activeSession = getActiveRecording();
@@ -3454,6 +3479,7 @@ ipcMain.handle('recording:setInProgress', (event, inProgress) => {
   // Show/hide tray indicator based on recording state
   if (inProgress) {
     createRecordingTray();
+    recordingStoppedAlert.clear(); // a new recording runs
   } else {
     destroyRecordingTray();
     microphoneAlert.clear(); // no recording, nothing to warn about
