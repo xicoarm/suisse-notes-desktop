@@ -367,6 +367,60 @@ describe('desktop native source lifecycle integration', () => {
     expect(await service.stopRecording(store)).toMatchObject({ success: true });
   });
 
+  describe('a recording that the app itself ends', () => {
+    const stoppedByApp = vi.fn();
+    const failure = { success: false, error: 'EIO: disk', code: 'EIO' };
+    const begin = async () => {
+      stoppedByApp.mockReset();
+      service.addEventListener('stoppedByApp', stoppedByApp);
+      await start();
+    };
+    it('is announced once, whatever else fails afterwards, and is still saved when telling fails', async () => {
+      await begin();
+      stoppedByApp.mockImplementation(() => { throw new Error('no notification'); });
+      bridge.saveSourceChunk.mockResolvedValueOnce(failure);
+      store.saveChunk.mockResolvedValueOnce(failure);
+      nativeMic().data();
+      recorders.find(recorder => recorder.kind === 'mixed').data();
+      await tick();
+      await service.stopRecording(store); // the app's own stop, still under way
+      expect(await service.stopRecording(store)).toMatchObject({ success: true }); // the retry
+      expect(stoppedByApp).toHaveBeenCalledTimes(1);
+      expect(stoppedByApp).toHaveBeenCalledWith({ limitReached: false });
+      expect(store.stopRecording).toHaveBeenCalled();
+    });
+    it('is announced again for the next recording', async () => {
+      await begin();
+      for (let i = 1; i <= 2; i++) {
+        bridge.saveSourceChunk.mockResolvedValueOnce(failure);
+        nativeMic().data();
+        await tick();
+        expect(stoppedByApp).toHaveBeenCalledTimes(i);
+        await service.cancelRecording(store);
+        recorders = []; mic = source('microphone');
+        if (i === 1) await start();
+      }
+    });
+    it('a stop pressed by the person announces nothing, also when the last audio cannot be saved', async () => {
+      await begin();
+      bridge.saveSourceChunk.mockResolvedValue(failure);
+      store.saveChunk.mockResolvedValue(failure);
+      expect(await service.stopRecording(store)).toMatchObject({ success: false });
+      await tick();
+      expect(stoppedByApp).not.toHaveBeenCalled();
+    });
+    it('a plain stop and a discard by the person announce nothing', async () => {
+      await begin();
+      expect(await service.stopRecording(store)).toMatchObject({ success: true });
+      recorders = []; mic = source('microphone');
+      await start();
+      store.saveChunk.mockResolvedValue(failure);
+      recorders.find(recorder => recorder.kind === 'mixed').data();
+      await service.cancelRecording(store);
+      expect(stoppedByApp).not.toHaveBeenCalled();
+    });
+  });
+
   it('does not revive a pending native reservation after explicit cancellation', async () => {
     const reserved = deferred(); bridge.beginSource.mockImplementationOnce(() => reserved.promise);
     const starting = start(); await tick();

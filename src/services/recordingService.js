@@ -590,7 +590,18 @@ export function removeEventListener(event, callback) {
 /**
  * Emit event to listeners
  */
+// Each of these ends a running recording without the person pressing stop
+// (chunkSaveFailure with null only clears a warning). The first one of a
+// recording is announced once as 'stoppedByApp'; nothing after the person
+// stopped or discarded it, nor a failed start, is.
+const APP_STOP_EVENTS = ['chunkSaveFailure', 'captureRecoveryFailed', 'recordingError', 'recordingDead', 'limitReached'];
+let recordingLive = false;
+
 function emit(event, data) {
+  if (recordingLive && APP_STOP_EVENTS.includes(event) && data !== null) {
+    recordingLive = false;
+    emit('stoppedByApp', { limitReached: event === 'limitReached' });
+  }
   if (listeners.has(event)) {
     listeners.get(event).forEach(callback => {
       try {
@@ -3625,6 +3636,7 @@ async function startRecordingInternal(options) {
     // is auto-switched back onto the live recording instead of stranding it.
     startMicRecoveryListener();
 
+    recordingLive = true;
     emit('stateChange', { isRecording: true, isPaused: false });
 
     return { success: true };
@@ -3901,6 +3913,7 @@ export async function stopRecording(recordingStore, stopSystemAudio) {
   // the teardown/combine sequence twice caused double-combine / phase-thrash
   // (observed in production; full guard deferred in 3a7415b).
   if (stopInFlightPromise) return stopInFlightPromise;
+  recordingLive = false;
   stopInFlightPromise = stopRecordingInternal(recordingStore, stopSystemAudio).finally(() => {
     stopInFlightPromise = null;
   });
@@ -3999,6 +4012,7 @@ async function stopRecordingInternal(recordingStore, stopSystemAudio) {
  * Used when user wants to discard the recording entirely
  */
 export async function cancelRecording(recordingStore, stopSystemAudio) {
+  recordingLive = false;
   recorderGeneration++; // Late events from an explicitly discarded recorder must never write again.
   systemSwitchGeneration++;
   micSwitchGeneration++;

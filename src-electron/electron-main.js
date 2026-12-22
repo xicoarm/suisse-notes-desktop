@@ -1615,6 +1615,15 @@ const microphoneAlert = createMicrophoneAlert({ Notification, getWindow: () => m
 ipcMain.handle('system:showMicrophoneAlert', (event, alert) => microphoneAlert.show(alert));
 ipcMain.handle('system:clearMicrophoneAlert', () => microphoneAlert.clear());
 app.on('before-quit', () => microphoneAlert.clear());
+// The app itself ended a recording. Its own alert: the one above is cleared at
+// the moment a recording ends. Nothing is shown while the window is in view.
+const recordingStoppedAlert = createMicrophoneAlert({ Notification, getWindow: () => mainWindow, getDock: () => app.dock, log });
+ipcMain.handle('system:showRecordingStopped', (event, alert) => {
+  const inView = mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized() && mainWindow.isFocused();
+  log.info(`Recording stopped by the app, window ${inView ? 'in view' : 'not in view'}`);
+  return inView ? { success: true, shown: false } : recordingStoppedAlert.show({ title: alert?.title, body: alert?.body });
+});
+app.on('before-quit', () => recordingStoppedAlert.clear());
 
 // Resolve preload path - use environment variable in dev, or relative path in prod
 const preloadPath = process.env.QUASAR_ELECTRON_PRELOAD
@@ -3459,6 +3468,7 @@ ipcMain.handle('recording:setInProgress', (event, inProgress) => {
   // Show/hide tray indicator based on recording state
   if (inProgress) {
     createRecordingTray();
+    recordingStoppedAlert.clear(); // a new recording runs
   } else {
     destroyRecordingTray();
     microphoneAlert.clear(); // no recording, nothing to warn about
