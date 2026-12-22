@@ -70,7 +70,7 @@
     "win-ca": "^3.5.1"
   },
   "devDependencies": {
-    "@capacitor/assets": "^3.0.5",
+    "@capacitor/assets": "^4.0.0",
     "@commitlint/cli": "^18.6.0",
     "@commitlint/config-conventional": "^18.6.0",
     "@ffmpeg-installer/ffmpeg": "^1.1.0",
@@ -90,7 +90,7 @@
     "png2icons": "^2.0.1",
     "puppeteer-core": "^25.3.0",
     "sass": "^1.71.1",
-    "sharp": "^0.34.5",
+    "sharp": "^0.35.6",
     "standard-version": "^9.5.0",
     "vite": "^5.1.4",
     "vitest": "^1.2.0"
