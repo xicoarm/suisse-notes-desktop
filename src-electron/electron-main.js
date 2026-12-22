@@ -4667,7 +4667,7 @@ async function uploadWithRetryLegacy(recordId, filePath, metadata, maxRetries, a
                           error.code === 'EPIPE' ||
                           (error.message && error.message.includes('socket hang up')) ||
                           error.transient === true || // api-resilience: HTML instead of JSON, exhausted gateway retry
-                          (error.response && error.response.status >= 500);
+                          (error.response && (error.response.status === 408 || error.response.status >= 500)); // 408: the server stopped waiting for a slow upload
 
       // If we've exhausted retries or error is not retryable
       if (attempt >= maxRetries || !isRetryable) {
