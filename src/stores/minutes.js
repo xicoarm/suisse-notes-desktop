@@ -16,6 +16,8 @@ import { authenticatedRequest, readJson, apiErrorFromResponse, ApiResponseError,
 // Auto-refresh interval (60 seconds)
 const REFRESH_INTERVAL_MS = 60 * 1000;
 const MINUTES_CACHE_KEY = 'minutes_cache';
+// The server's 403 answer for a deleted account; other 403s are not final.
+const ACCOUNT_DELETED_ANSWER = 'Account has been deleted';
 
 let refreshTimer = null;
 // The fetch in flight, per token ({ token, promise }); a different token
@@ -250,6 +252,13 @@ export const useMinutesStore = defineStore('minutes', {
           console.warn('Minutes refresh skipped (server/network unavailable, keeping cached balance):', error.message);
         } else {
           console.error('Failed to fetch minutes:', error);
+        }
+        // Asking a deleted account again every minute only repeats the refusal
+        // (ELECTRON-9K/9J). Only the timer stops: nobody is signed out, and the
+        // Record and Upload pages still ask when they need the balance. A late
+        // answer for an earlier session leaves the current timer alone.
+        if (error?.status === 403 && error.message === ACCOUNT_DELETED_ANSWER && generation === fetchGeneration) {
+          this.stopAutoRefresh();
         }
         this.error = error.message;
         return { success: false, error: error.message };
