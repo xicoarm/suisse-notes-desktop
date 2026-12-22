@@ -846,6 +846,7 @@ function noteTimerHeartbeat(now = Date.now()) {
   console.info(`recording: timers resumed after ${Math.round(gapMs / 1000)}s frozen (system sleep) — watchdog and mic-health clocks rebased`);
   if (lastSuccessfulChunkAt) stallClockBaseAt = now;
   chunkWriter?.excludeSuspendedTime(gapMs);
+  nativeArchive?.excludeSuspendedTime(gapMs);
   // Capture recovery gives up after awake time only, and needs fresh evidence
   // of a wedged recorder. An episode that began after the gap (an event ran
   // before any timer) contains none of it.
@@ -3298,6 +3299,8 @@ async function startRecordingInternal(options) {
         bridge: window.electronAPI.recording, MediaRecorder, MediaStream,
         activeOffsetMs: getActiveRecordingOffsetMs, beforeStart: startNativeTimeline,
         onFatal: failure => nativeFailure(failure, myGeneration), timesliceMs: MEDIA_RECORDER_TIMESLICE_MS,
+        // Only while the 5s verification timer keeps the heartbeat fresh.
+        checkSuspended: () => { if (stateVerificationInterval) noteTimerHeartbeat(); },
         onSourceEnded: failure => {
           if (myGeneration !== recorderGeneration) return;
           const warning = failure.kind === 'microphone' ? 'microphone-disconnected' : 'system-audio-interrupted';

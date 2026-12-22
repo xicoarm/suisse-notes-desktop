@@ -121,4 +121,46 @@ describe('native source coordinator and durable storage contract', () => {
     ]);
     expect(sources.map(audio)).toEqual(['final-first', 'final-replacement']);
   });
+
+  // ELECTRON-7K/7M/7Q: after a sleep the call has timed out while main is still
+  // working on it. The second request must wait for the first one, and the late
+  // first write must not store audio twice, leave a gap or change the order.
+  it.each(['beginSource', 'markSourceStarted', 'saveSourceChunk', 'endSource'])('asks again after a sleep while the first %s is still being written', async slow => {
+    const main = fs.readFileSync(path.resolve('src-electron/electron-main.js'), 'utf8').replace(/\r\n/g, '\n');
+    const from = main.indexOf('const recordingLocks = new Map();'), to = main.indexOf('// Helper: Get sessions path', from);
+    const withRecordingLock = new Function(`${main.slice(from, to)}; return withRecordingLock;`)();
+    let slept = false, first = true, running = 0, archive2 = null;
+    const answers = [];
+    const slowBridge = {};
+    for (const name of Object.keys(bridge)) {
+      slowBridge[name] = (id, ...args) => {
+        const delayed = name === slow && first && !(name === 'saveSourceChunk' && args[2] !== 1);
+        if (delayed) first = false;
+        const written = withRecordingLock('fixture', async () => {
+          expect(++running).toBe(1);
+          if (delayed) await new Promise(resolve => setTimeout(resolve, 60));
+          const result = await bridge[name](id, ...args);
+          running--;
+          if (name === slow) answers.push(result);
+          return result;
+        });
+        if (!delayed) return written;
+        return new Promise((_, reject) => setTimeout(() => { slept = true; reject(new Error('timed out after 10000ms')); }, 10));
+      };
+    }
+    archive2 = createNativeSourceRecorder({ recordId: 'fixture', bridge: slowBridge, MediaRecorder: Recorder,
+      MediaStream: Stream, activeOffsetMs: () => clock, stopTimeoutMs: 2000,
+      checkSuspended: () => { if (slept) { slept = false; archive2.excludeSuspendedTime(27000); } } });
+    expect(await archive2.attach('microphone', source('mic'))).toMatchObject({ success: true });
+    clock = 1000;
+    recorders[0].data('one-'); recorders[0].data('two-'); recorders[0].data('three-');
+    clock = 4000;
+    expect(await archive2.stop()).toEqual({ success: true });
+    expect(archive2.getState().fatalError).toBe(null);
+    const [entry] = storage.inspectNativeSources(root);
+    expect(audio(entry)).toBe('one-two-three-final-mic');
+    expect(entry).toMatchObject({ complete: true, chunkCount: 4, gaps: [] });
+    expect(answers.filter(answer => answer.duplicate)).toHaveLength(1); // stored once, confirmed once
+    expect(answers.every(answer => answer.success)).toBe(true);
+  });
 });
