@@ -14,7 +14,7 @@ const { createPcmCapture } = require('./pcm-capture');
 const { resolveSysLoopbackPath, sysLoopbackArgs, describeHelperEvent, parseDeviceSessions } = require('./windows-system-audio');
 const pcmCaptureEvidence = require('./pcm-capture-evidence');
 const { validateNativeMedia } = require('./native-media-validation');
-const { tokenUserId, canUploadForUser, verifiedUploadResult } = require('./upload-safety');
+const { tokenUserId, canUploadForUser, verifiedUploadResult, isNoNetworkError } = require('./upload-safety');
 const { pathToFileURL } = require('url');
 const axios = require('axios');
 const Store = require('electron-store');
@@ -686,11 +686,11 @@ function removeFromUploadQueue(recordId) {
 }
 
 // Update retry count in queue
-function updateUploadQueueRetry(recordId) {
+function updateUploadQueueRetry(recordId, change = 1) {
   const queue = uploadQueueStore.get('pendingUploads', []);
   const item = queue.find(u => u.recordId === recordId);
   if (item) {
-    item.retryCount = (item.retryCount || 0) + 1;
+    item.retryCount = Math.max(0, (item.retryCount || 0) + change);
     item.lastRetry = new Date().toISOString();
     uploadQueueStore.set('pendingUploads', queue);
   }
@@ -1308,6 +1308,10 @@ async function processPendingUploads() {
         }
       } else if (result.pendingVerification) {
         saveUploadOutcome(upload.recordId, result);
+      } else if (result.noNetwork) {
+        // Nothing reached the server. Ten such passes (50 minutes offline)
+        // used to drop the recording from the queue as failed.
+        updateUploadQueueRetry(upload.recordId, -1);
       } else if (result.canRetry === false) {
         // Terminal failure (413, 402, 415, 400, etc.) — drop from queue so we
         // don't keep re-attempting a doomed upload on every app launch.
@@ -4031,6 +4035,7 @@ async function pollServerStatus(audioFileId, maxAttempts = 15, ownerId = null) {
   // Parity with the renderer poller: a token that expired during a long
   // transfer gets ONE refresh before we give up on real verification.
   let authRefreshAttempted = false;
+  let lastPollError = null;
 
   // Status semantics — keep in lockstep with the renderer copy in
   // src/services/upload.js and the server contract in
@@ -4064,6 +4069,7 @@ async function pollServerStatus(audioFileId, maxAttempts = 15, ownerId = null) {
         }
       );
 
+      lastPollError = null;
       if (response.data) {
         const status = response.data.status;
 
@@ -4122,11 +4128,19 @@ async function pollServerStatus(audioFileId, maxAttempts = 15, ownerId = null) {
         return { persisted: false, verified: false, authError: true, error: 'Sign in to confirm the uploaded recording' };
       }
 
+      lastPollError = error;
       log.warn(`Status poll attempt ${attempt + 1} failed:`, error.message);
       if (attempt < maxAttempts - 1) {
         await sleep(pollInterval);
       }
     }
+  }
+
+  // The computer is offline: nobody was asked, so this is no server timeout.
+  // The receipt keeps the recording in the queue; the next pass asks again.
+  if (lastPollError && isNoNetworkError(lastPollError)) {
+    log.warn(`Upload status for ${audioFileId} not checked: no network (${lastPollError.code})`);
+    return { persisted: false, verified: false, error: 'Server confirmation timeout' };
   }
 
   // Timeout - server didn't confirm in time
@@ -4376,6 +4390,7 @@ async function tryDirectUpload({ recordId, filePath, metadata, abortController, 
             success: false,
             error: err.message || 'Upload failed after all retry attempts',
             canRetry: true,
+            noNetwork: isNoNetworkError(err),
           },
         };
       }
