@@ -843,12 +843,19 @@ export const useAuthStore = defineStore('auth', {
       }
 
       this._refreshPromise = this._doTokenRefresh()
-        .then((result) => {
+        .then(async (result) => {
           this._refreshPromise = null;
           if (result.success) {
             return { success: true, token: result.token };
           }
           if (result.authRejected) {
+            // Not under a running capture or its save: signing out empties the
+            // history and removes the owner, so the stop could not record what
+            // it saved. The upload after the stop asks again and signs out.
+            const { useRecordingStore } = await import('./recording');
+            if (['recording', 'paused', 'stopping', 'processing'].includes(useRecordingStore().phase)) {
+              return { success: false, shouldLogout: true };
+            }
             // The server definitively rejected the session — force logout
             this.forceLogout('Your session has expired. Please log in again.');
             return { success: false, shouldLogout: true };
