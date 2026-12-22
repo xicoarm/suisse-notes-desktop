@@ -569,7 +569,15 @@ function updateActiveRecording(recordId, chunkCount, userId = null) {
 }
 
 function clearActiveRecording() {
-  activeRecordingStore.set('activeSession', null);
+  // Called once the audio is saved. A scanner holding this small state file for
+  // a moment (ELECTRON-9E) must not report a saved recording as failed. A left
+  // over entry is harmless: the next recording or the next start replaces it.
+  try {
+    activeRecordingStore.set('activeSession', null);
+  } catch (error) {
+    if (!['EPERM', 'EACCES', 'EBUSY'].includes(error.code)) throw error;
+    log.warn(`Active recording state is locked (${error.code}); the finished entry stays until the next recording or start`);
+  }
 }
 
 function getActiveRecording() {

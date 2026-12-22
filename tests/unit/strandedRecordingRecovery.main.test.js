@@ -165,6 +165,31 @@ describe('stranded recording recovery in the main process (ELECTRON-7R)', () => 
     expect(originals(stranded.recordPath)[0].equals(stranded.bytes)).toBe(true);
   }, 180000);
 
+  // ELECTRON-9E, the same lock at the end of saving: a scanner holds
+  // active-recording.json while the finished recording is taken out of it.
+  const clearWith = code => vm.runInNewContext(`${extract('function clearActiveRecording(')}\nclearActiveRecording`, {
+    activeRecordingStore: { set: () => { throw Object.assign(new Error(`${code}: rename active-recording.json`), { code }); } }, log: { warn: () => {} },
+  });
+  it.each([
+    ['the recording it names is saved', true, 'EPERM'],
+    ['the recording it names is saved', true, 'EBUSY'],
+    ['start-up recovery is done', false, 'EACCES'],
+  ])('a locked state file when %s (named: %s, %s) hides no saved recording and holds back no upload', async (_when, named, code) => {
+    const stranded = await strandedRecording({ gapSeconds: 2 });
+    const main = mainProcess([stranded.entry]);
+    main.context.getActiveRecording = () => (named ? { recordId: stranded.recordId } : null);
+    main.context.clearActiveRecording = clearWith(code);
+    await main.recoverOrphanedRecordings();
+    await main.settle();
+    expect(main.sent('recovery-failed')).toEqual([]);
+    expect(main.context.uploadWithRetry).toHaveBeenCalledTimes(1);
+    expect(main.history()[0]).toMatchObject({ id: stranded.recordId, uploadStatus: 'uploaded', recovered: true });
+    expect(main.context.mainWindow.webContents.send).toHaveBeenCalledWith('recording:recovered', expect.objectContaining({ count: 1 }));
+  }, 180000);
+  it('any other failure of the state file is still thrown', () => {
+    expect(clearWith('ENOSPC')).toThrow('ENOSPC');
+  });
+
   // ELECTRON-8R: the customer had looked for his audio in Finder after a failed
   // save; Finder left its .DS_Store in the folders he opened, and from then on
   // every startup refused the recording ("invalid source ID").
