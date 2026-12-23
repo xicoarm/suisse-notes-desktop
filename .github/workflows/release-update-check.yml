@@ -1,0 +1,38 @@
+name: Release update check
+
+# Installs the previous published release on a clean machine, lets the app
+# find, download and install the current release by itself, then starts the new
+# version. Uses only published files; no secrets, nothing is uploaded anywhere.
+on:
+  push:
+    branches: [claude/release-update-check]
+
+permissions:
+  contents: read
+
+jobs:
+  update:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: windows-x64, os: windows-2022 }
+          - { name: macos-intel, os: macos-15-intel }
+          - { name: macos-arm64, os: macos-latest }
+    env:
+      FROM: 4.7.24
+      TO: 4.7.25
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false, sparse-checkout: tools/release-check }
+      - uses: actions/setup-node@v4
+        with: { node-version: '24' }
+      - name: Update from the previous release and start the new one
+        run: node tools/release-check/update-check.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: 'update-check-${{ matrix.name }}', path: out, if-no-files-found: warn }
